@@ -331,6 +331,19 @@ class PluginManager extends ChangeNotifier {
     if (errors[info.id] != null) throw PluginException(errors[info.id]!);
   }
 
+  /// Adds missing repositories and plugins; returns how many plugins failed.
+  Future<int> restore(List<PluginRepo> more, List<String> ids) async {
+    for (final r in more) {
+      if (repos.every((x) => x.url != r.url)) repos.add(r);
+    }
+    await _saveRepos();
+    final wanted = ids.where((id) => !installed.containsKey(id)).toSet();
+    for (final p in catalogue.where((p) => wanted.contains(p.id))) {
+      await install(p);
+    }
+    return wanted.where((id) => !installed.containsKey(id)).length;
+  }
+
   Future<void> installAll(List<PluginInfo> list) async {
     for (final p in list) {
       if (!installed.containsKey(p.id) || updates.contains(p.id)) await install(p);

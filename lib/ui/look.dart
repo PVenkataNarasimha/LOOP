@@ -59,6 +59,64 @@ class Look extends ChangeNotifier {
     'dimLyrics': true,
   };
 
+  /// Allowed range for each number.
+  static const ranges = {
+    'blur': (0.0, 2.0),
+    'tint': (-0.35, 0.35),
+    'corner': (0.0, 1.6),
+    'text': (0.8, 1.4),
+    'card': (100.0, 220.0),
+    'dim': (0.2, 0.95),
+    'motion': (0.25, 3.0),
+    'lyrics': (18.0, 44.0),
+    'navHeight': (52.0, 84.0),
+    'cover': (0.6, 1.0),
+    'start': (0.0, 3.0),
+  };
+
+  /// All settings, for a backup.
+  Map<String, Object> values() => {
+    'mode': mode.name,
+    'glass': glass.name,
+    'backdrop': backdrop.name,
+    'look.cover': cover.name,
+    'look.labels': labels.name,
+    'look.bar': bar.name,
+    'look.font': font.name,
+    'look.lyricsAlign': lyricsAlign.name,
+    'look.accent': ?accent,
+    for (final e in _numbers.entries) 'look.n.${e.key}': e.value,
+    for (final e in _flags.entries) 'look.f.${e.key}': e.value,
+  };
+
+  /// Applies settings from a backup, ignoring anything unknown.
+  void restore(Map<String, Object> v) {
+    T? pick<T extends Enum>(String key, List<T> all) =>
+        all.where((x) => x.name == v[key]).firstOrNull;
+    for (final e in ranges.entries) {
+      final x = v['look.n.${e.key}'];
+      if (x is num && x.isFinite) {
+        number(e.key, x.toDouble().clamp(e.value.$1, e.value.$2).toDouble());
+      }
+    }
+    for (final k in flagDefaults.keys) {
+      final x = v['look.f.$k'];
+      if (x is bool) flag(k, x);
+    }
+    final a = v['look.accent'];
+    setAccent(a is int && a >= 0xFF000000 && a <= 0xFFFFFFFF ? a : null);
+    set(
+      mode: pick('mode', ThemeMode.values),
+      glass: pick('glass', Glass.values),
+      backdrop: pick('backdrop', Backdrop.values),
+      cover: pick('look.cover', CoverShape.values),
+      labels: pick('look.labels', NavLabels.values),
+      bar: pick('look.bar', BarWidth.values),
+      font: pick('look.font', LoopFont.values),
+      lyricsAlign: pick('look.lyricsAlign', LyricsAlign.values),
+    );
+  }
+
   double n(String key) => _numbers[key]!;
   bool on(String key) => _flags[key]!;
   String? get fontFamily => switch (font) {

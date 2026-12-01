@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'backup_page.dart';
 import 'customize.dart';
 import 'glass.dart';
 import 'jam_page.dart';
@@ -156,6 +157,12 @@ class SettingsScreen extends StatelessWidget {
               screenHeading('App'),
               SettingsGroup(
                 children: [
+                  row(
+                    Icons.backup_rounded,
+                    'Backup',
+                    'Save or restore your music and settings',
+                    () => pushPage(context, const BackupPage()),
+                  ),
                   row(
                     Icons.history_rounded,
                     'Data',

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'backup.dart';
 import 'models.dart';
 
 /// Liked songs, playlists, history and files, saved as one JSON document.
@@ -122,6 +123,16 @@ class Library extends ChangeNotifier {
         return;
       }
     }
+  }
+
+  /// Adds what a backup holds, keeping everything already here.
+  void restore(Backup b) {
+    liked = mergeTracks(liked, b.liked);
+    recent = mergeTracks(recent, b.recent).take(60).toList();
+    searched = mergeTracks(searched, b.searched).take(30).toList();
+    queries = {...queries, ...b.queries}.take(15).toList();
+    playlists = mergePlaylists(playlists, b.playlists);
+    _changed();
   }
 
   void clearRecent() {

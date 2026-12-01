@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:loop/core/backup.dart';
 import 'package:loop/core/jam.dart';
 import 'package:loop/core/library.dart';
 import 'package:loop/core/models.dart';
@@ -9,6 +10,7 @@ import 'package:loop/core/player.dart';
 import 'package:loop/core/plugins.dart';
 import 'package:loop/main.dart';
 import 'package:loop/core/plugin_repo.dart';
+import 'package:loop/ui/backup_page.dart';
 import 'package:loop/ui/glass.dart';
 import 'package:loop/ui/home.dart';
 import 'package:loop/ui/nav_bar.dart';
@@ -119,7 +121,7 @@ void main() {
         .first;
     for (final (name, s) in [('landscape', landscape), ('portrait', portrait)]) {
       await size(t, s);
-      for (final label in ['Plugins', 'Playback', 'Colours', 'Home', 'Data', 'Updates']) {
+      for (final label in ['Plugins', 'Playback', 'Colours', 'Home', 'Backup', 'Data', 'Updates']) {
         final row = find.widgetWithText(ListTile, label);
         await t.scrollUntilVisible(row, 160, scrollable: list);
         await Scrollable.ensureVisible(t.element(row), alignment: 0.3);
@@ -164,6 +166,21 @@ void main() {
     await size(t, landscape);
     await shot(t, 'player-landscape');
     for (final (name, sz) in [('portrait', portrait), ('landscape', landscape)]) {
+      await size(t, sz);
+      RestoreChoice? picked;
+      glassSheet<RestoreChoice>(
+        t.element(find.byType(NowPlaying)),
+        RestoreSheet(Backup(created: '2026-12-01', liked: library.recent)),
+      ).then((c) => picked = c);
+      await settle(t);
+      await shot(t, 'restore-$name');
+      final go = find.widgetWithText(FilledButton, 'Restore');
+      await t.ensureVisible(go);
+      await settle(t);
+      await t.tap(go);
+      await settle(t);
+      expect(picked, (music: true, look: true, plugins: true));
+
       await size(t, sz);
       player.sleepFor(const Duration(minutes: 20));
       await settle(t);

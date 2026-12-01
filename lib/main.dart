@@ -7,9 +7,12 @@ import 'core/library.dart';
 import 'core/player.dart';
 import 'core/plugins.dart';
 import 'ui/glass.dart';
+import 'ui/home.dart';
 import 'ui/nav_bar.dart';
 import 'ui/now_playing.dart';
+import 'ui/plugins_page.dart';
 import 'ui/screens.dart';
+import 'ui/settings.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -100,7 +103,7 @@ class _ShellState extends State<Shell> {
     final size = MediaQuery.sizeOf(context);
     final wide = size.width > size.height;
     final pages = <Widget>[
-      HomeScreen(openPlugins: () => setState(() => _tab = 3)),
+      HomeScreen(openPlugins: _openPlugins),
       const SearchScreen(),
       const LibraryScreen(),
       const SettingsScreen(),
@@ -150,6 +153,13 @@ class _ShellState extends State<Shell> {
         ),
       ),
     );
+  }
+
+  void _openPlugins() {
+    setState(() => _tab = 3);
+    final nav = _keys[3].currentState;
+    nav?.popUntil((r) => r.isFirst);
+    nav?.push(MaterialPageRoute<void>(builder: (_) => const PluginsPage()));
   }
 
   void _select(int i) {

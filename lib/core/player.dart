@@ -44,6 +44,25 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   final _bump = ValueNotifier<int>(0);
   String? _loadedId;
 
+  // ---- Sleep timer ----------------------------------------------------------
+
+  final sleepAt = ValueNotifier<DateTime?>(null);
+  Timer? _sleep;
+
+  /// Pauses this phone after [minutes]; 0 turns the timer off.
+  void sleepIn(int minutes) {
+    _sleep?.cancel();
+    if (minutes <= 0) {
+      sleepAt.value = null;
+      return;
+    }
+    sleepAt.value = DateTime.now().add(Duration(minutes: minutes));
+    _sleep = Timer(Duration(minutes: minutes), () {
+      sleepAt.value = null;
+      pause();
+    });
+  }
+
   // ---- Jam -------------------------------------------------------------------
 
   void Function(String op, Json data)? _remote;

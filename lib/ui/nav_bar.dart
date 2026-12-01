@@ -7,7 +7,7 @@ const _tabs = [
   (Icons.home_rounded, 'Home'),
   (Icons.search_rounded, 'Search'),
   (Icons.library_music_rounded, 'Library'),
-  (Icons.extension_rounded, 'Plugins'),
+  (Icons.settings_rounded, 'Settings'),
 ];
 
 NavigationDestinationLabelBehavior get _labels => switch (look.labels) {

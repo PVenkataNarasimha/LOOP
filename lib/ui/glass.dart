@@ -324,6 +324,14 @@ class Cover extends StatelessWidget {
   }
 }
 
+/// Forgets downloaded covers.
+Future<void> clearImages() async {
+  imageCache
+    ..clear()
+    ..clearLiveImages();
+  await CachedNetworkImageProvider.defaultCacheManager.emptyCache();
+}
+
 void toast(BuildContext context, String text) => ScaffoldMessenger.of(context)
   ..clearSnackBars()
   ..showSnackBar(

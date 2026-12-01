@@ -4,13 +4,11 @@ import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/models.dart';
-import 'customize.dart';
 import 'glass.dart';
-import 'jam_page.dart';
 
-const _bottomSpace = 168.0;
+const bottomSpace = 168.0;
 
-Widget _title(String text, {List<Widget> actions = const []}) => Padding(
+Widget screenTitle(String text, {List<Widget> actions = const []}) => Padding(
   padding: const EdgeInsets.fromLTRB(20, 18, 8, 10),
   child: Row(
     children: [
@@ -25,7 +23,7 @@ Widget _title(String text, {List<Widget> actions = const []}) => Padding(
   ),
 );
 
-Widget _heading(String text) => Padding(
+Widget screenHeading(String text) => Padding(
   padding: const EdgeInsets.fromLTRB(20, 20, 20, 10),
   child: Text(text, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
 );
@@ -110,7 +108,7 @@ class Shelf extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _heading(title),
+        screenHeading(title),
         ListenableBuilder(
           listenable: look,
           builder: (context, _) => SizedBox(
@@ -125,156 +123,6 @@ class Shelf extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-// ---- Home ----------------------------------------------------------------------
-
-class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.openPlugins});
-  final VoidCallback openPlugins;
-  @override
-  State<HomeScreen> createState() => _HomeScreenState();
-}
-
-class _HomeScreenState extends State<HomeScreen> {
-  Future<List<Section>>? _home;
-  Future<List<({String provider, String id, String title, String? art})>>? _charts;
-  String _key = '';
-
-  @override
-  void initState() {
-    super.initState();
-    plugins.addListener(_sync);
-    _sync();
-  }
-
-  @override
-  void dispose() {
-    plugins.removeListener(_sync);
-    super.dispose();
-  }
-
-  void _sync() {
-    final key = '${plugins.preferredSource}|${plugins.ofType('chart-provider')}';
-    if (key != _key) {
-      _key = key;
-      _reload();
-    }
-  }
-
-  Future<void> _reload() async {
-    if (!mounted) return;
-    setState(() {
-      _home = plugins.home();
-      _charts = plugins.charts();
-    });
-    try {
-      await _home;
-    } catch (_) {
-      // Shown by the FutureBuilder.
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return RefreshIndicator(
-      onRefresh: _reload,
-      child: ListenableBuilder(
-        listenable: look,
-        builder: (context, _) => ListView(
-          padding: const EdgeInsets.only(bottom: _bottomSpace),
-          children: [
-            _title(look.on('title') ? 'LOOP' : '', actions: const [JamButton()]),
-            ListenableBuilder(
-              listenable: updater,
-              builder: (_, _) =>
-                  updater.available == null ? const SizedBox.shrink() : const UpdateCard(),
-            ),
-            ListenableBuilder(
-              listenable: library,
-              builder: (_, _) => library.recent.isEmpty || !look.on('recent')
-                  ? const SizedBox.shrink()
-                  : Shelf(
-                      title: 'Listen again',
-                      cards: [
-                        for (final t in library.recent.take(20))
-                          (_) => EntryCard(
-                            Entry(EntryKind.track, t.id, t.title, t.artist, t.art, t),
-                            onTap: () => player.playAll([t]),
-                          ),
-                      ],
-                    ),
-            ),
-            if (plugins.preferredSource == null)
-              Message(
-                'Add a music source to start listening.',
-                action: widget.openPlugins,
-                label: 'Open plugins',
-              )
-            else if (look.on('sections'))
-              FutureBuilder(
-                future: _home,
-                builder: (context, s) {
-                  if (s.connectionState != ConnectionState.done) {
-                    return const Padding(
-                      padding: EdgeInsets.all(48),
-                      child: Center(child: CircularProgressIndicator()),
-                    );
-                  }
-                  if (s.hasError) {
-                    return Message('Could not load home.\n${s.error}', action: _reload);
-                  }
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (final sec in s.data ?? <Section>[])
-                        Shelf(
-                          title: sec.title,
-                          cards: [
-                            for (final e in sec.items)
-                              (_) => EntryCard(e, onTap: () => openEntry(context, e)),
-                          ],
-                        ),
-                    ],
-                  );
-                },
-              ),
-            if (look.on('charts'))
-              FutureBuilder(
-                future: _charts,
-                builder: (context, s) => (s.data ?? const []).isEmpty
-                    ? const SizedBox.shrink()
-                    : Shelf(
-                        title: 'Charts',
-                        cards: [
-                          for (final c in s.data!)
-                            (_) => EntryCard(
-                              Entry(
-                                EntryKind.playlist,
-                                c.id,
-                                c.title,
-                                plugins.nameOf(c.provider),
-                                c.art,
-                              ),
-                              onTap: () => Navigator.of(context).push(
-                                MaterialPageRoute<void>(
-                                  builder: (_) => CollectionPage(
-                                    c.title,
-                                    () => plugins.chart(c.provider, c.id, c.title),
-                                    art: c.art,
-                                    numbered: true,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-              ),
-          ],
-        ),
-      ),
     );
   }
 }
@@ -304,7 +152,7 @@ class _CollectionPageState extends State<CollectionPage> {
           child: FutureBuilder(
             future: _future,
             builder: (context, s) => ListView(
-              padding: const EdgeInsets.only(bottom: _bottomSpace),
+              padding: const EdgeInsets.only(bottom: bottomSpace),
               children: [
                 const Align(alignment: Alignment.centerLeft, child: BackButton()),
                 Center(
@@ -435,7 +283,7 @@ class _SearchScreenState extends State<SearchScreen> {
   Widget build(BuildContext context) {
     return Column(
       children: [
-        _title('Search'),
+        screenTitle('Search'),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: GlassBox(
@@ -480,7 +328,7 @@ class _SearchScreenState extends State<SearchScreen> {
         Expanded(
           child: _results == null
               ? ListView(
-                  padding: const EdgeInsets.only(bottom: _bottomSpace),
+                  padding: const EdgeInsets.only(bottom: bottomSpace),
                   children: [
                     for (final s in _suggestions)
                       ListTile(
@@ -506,7 +354,7 @@ class _SearchScreenState extends State<SearchScreen> {
                       );
                     }
                     return ListView.builder(
-                      padding: const EdgeInsets.only(bottom: _bottomSpace),
+                      padding: const EdgeInsets.only(bottom: bottomSpace),
                       itemCount: list.length,
                       itemBuilder: (context, i) {
                         final e = list[i];
@@ -567,19 +415,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  void _open(
-    String title,
-    List<Track> Function() tracks,
-    void Function(Track) remove, {
-    Playlist? playlist,
-  }) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => _LocalList(title, tracks, remove, playlist: playlist),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: library,
@@ -591,9 +426,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
         onTap: tap,
       );
       return ListView(
-        padding: const EdgeInsets.only(bottom: _bottomSpace),
+        padding: const EdgeInsets.only(bottom: bottomSpace),
         children: [
-          _title(
+          screenTitle(
             'Library',
             actions: [
               IconButton(
@@ -617,13 +452,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       Icons.favorite_rounded,
                       'Liked songs',
                       library.liked.length,
-                      () => _open('Liked songs', () => library.liked, library.toggleLike),
+                      () => openLiked(context),
                     ),
                     row(
                       Icons.phone_android_rounded,
                       'On this phone',
                       library.local.length,
-                      () => _open('On this phone', () => library.local, library.removeFile),
+                      () => openLocal(context),
                     ),
                   ],
                 ),
@@ -654,7 +489,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ],
             ),
           ),
-          _heading('Playlists'),
+          screenHeading('Playlists'),
           if (library.playlists.isEmpty)
             const Message('Create a playlist, or import one from a link.'),
           for (final p in library.playlists)
@@ -662,14 +497,32 @@ class _LibraryScreenState extends State<LibraryScreen> {
               leading: Cover(p.tracks.firstOrNull?.art, size: 54, radius: 12),
               title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w700)),
               subtitle: Text('${p.tracks.length} songs'),
-              onTap: () =>
-                  _open(p.name, () => p.tracks, (t) => library.removeFrom(p, t), playlist: p),
+              onTap: () => openPlaylist(context, p),
             ),
         ],
       );
     },
   );
 }
+
+void _openList(
+  BuildContext context,
+  String title,
+  List<Track> Function() tracks,
+  void Function(Track) remove, {
+  Playlist? playlist,
+}) => Navigator.of(context).push(
+  MaterialPageRoute<void>(builder: (_) => _LocalList(title, tracks, remove, playlist: playlist)),
+);
+
+void openLiked(BuildContext context) =>
+    _openList(context, 'Liked songs', () => library.liked, library.toggleLike);
+
+void openLocal(BuildContext context) =>
+    _openList(context, 'On this phone', () => library.local, library.removeFile);
+
+void openPlaylist(BuildContext context, Playlist p) =>
+    _openList(context, p.name, () => p.tracks, (t) => library.removeFrom(p, t), playlist: p);
 
 class _LocalList extends StatelessWidget {
   const _LocalList(this.title, this.tracks, this.remove, {this.playlist});
@@ -708,7 +561,7 @@ class _LocalList extends StatelessWidget {
             builder: (context, _) {
               final list = tracks();
               return ListView.builder(
-                padding: const EdgeInsets.only(bottom: _bottomSpace),
+                padding: const EdgeInsets.only(bottom: bottomSpace),
                 itemCount: list.length + 1,
                 itemBuilder: (context, i) {
                   if (i > 0) {
@@ -750,215 +603,5 @@ class _LocalList extends StatelessWidget {
         ),
       ],
     ),
-  );
-}
-
-// ---- Plugins and settings ------------------------------------------------------------
-
-class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
-  @override
-  State<SettingsScreen> createState() => _SettingsScreenState();
-}
-
-class _SettingsScreenState extends State<SettingsScreen> {
-  bool _checking = false;
-
-  Future<void> _refresh() async {
-    setState(() => _checking = true);
-    try {
-      await plugins.refreshRepository();
-      if (mounted) {
-        toast(
-          context,
-          plugins.updates.isEmpty
-              ? 'Plugins are up to date'
-              : '${plugins.updates.length} plugin updates found',
-        );
-      }
-    } catch (e) {
-      if (mounted) toast(context, 'Could not check plugins: $e');
-    } finally {
-      if (mounted) setState(() => _checking = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([plugins, look, updater]),
-    builder: (context, _) {
-      final scheme = Theme.of(context).colorScheme;
-      final sources = plugins.ofType('content-resolver');
-      final missing = plugins.catalogue.where((p) => !plugins.loaded.containsKey(p.id)).length;
-      return ListView(
-        padding: const EdgeInsets.only(bottom: _bottomSpace),
-        children: [
-          _title(
-            'Plugins',
-            actions: [
-              IconButton(
-                tooltip: 'Check for plugin updates',
-                icon: const Icon(Icons.refresh_rounded),
-                onPressed: _checking ? null : _refresh,
-              ),
-            ],
-          ),
-          if (missing > 0 || plugins.updates.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: FilledButton.icon(
-                onPressed: plugins.busy.isEmpty ? plugins.installAll : null,
-                icon: const Icon(Icons.download_rounded),
-                label: Text(
-                  plugins.busy.isNotEmpty
-                      ? 'Installing'
-                      : missing > 0
-                      ? 'Install all ($missing)'
-                      : 'Update all (${plugins.updates.length})',
-                ),
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: GlassBox(
-              child: Material(
-                type: MaterialType.transparency,
-                child: Column(
-                  children: [
-                    for (final p in plugins.catalogue)
-                      ListTile(
-                        title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w700)),
-                        subtitle: Text(
-                          plugins.errors[p.id] ?? p.typeLabel,
-                          style: plugins.errors[p.id] == null
-                              ? null
-                              : TextStyle(color: scheme.error),
-                        ),
-                        trailing: plugins.busy.contains(p.id)
-                            ? const SizedBox.square(
-                                dimension: 24,
-                                child: CircularProgressIndicator(strokeWidth: 2.5),
-                              )
-                            : plugins.updates.contains(p.id)
-                            ? TextButton(
-                                onPressed: () => plugins.install(p),
-                                child: const Text('Update'),
-                              )
-                            : plugins.loaded.containsKey(p.id)
-                            ? IconButton(
-                                tooltip: 'Remove ${p.name}',
-                                icon: const Icon(Icons.delete_outline_rounded),
-                                onPressed: () => plugins.remove(p.id),
-                              )
-                            : TextButton(
-                                onPressed: () => plugins.install(p),
-                                child: const Text('Install'),
-                              ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          if (sources.length > 1) ...[
-            _heading('Home source'),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Wrap(
-                spacing: 8,
-                children: [
-                  for (final id in sources)
-                    ChoiceChip(
-                      label: Text(plugins.nameOf(id)),
-                      selected: plugins.preferredSource == id,
-                      onSelected: (_) => plugins.setPreferredSource(id),
-                    ),
-                ],
-              ),
-            ),
-          ],
-          _heading('Appearance'),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: GlassBox(
-              child: Material(
-                type: MaterialType.transparency,
-                child: ListTile(
-                  leading: Icon(Icons.palette_rounded, color: scheme.primary),
-                  title: const Text('Customize', style: TextStyle(fontWeight: FontWeight.w700)),
-                  subtitle: const Text('Colours, glass, text, bars, player, lyrics and home'),
-                  onTap: () =>
-                      Navigator.of(context)
-                          .push(MaterialPageRoute<void>(builder: (_) => const CustomizePage())),
-                ),
-              ),
-            ),
-          ),
-          _heading('App'),
-          if (updater.available != null) const UpdateCard(),
-          ListTile(
-            title: Text('LOOP ${updater.version}'),
-            subtitle: Text(
-              updater.error ??
-                  (updater.available == null ? 'Tap to check for updates' : 'Update available'),
-            ),
-            onTap: updater.check,
-          ),
-          ListTile(
-            title: const Text('Licences'),
-            subtitle: const Text('LOOP is open source under GPL-2.0'),
-            onTap: () => showLicensePage(context: context, applicationName: 'LOOP'),
-          ),
-        ],
-      );
-    },
-  );
-}
-
-/// Shows a new version inside the app, with its changelog and download progress.
-class UpdateCard extends StatelessWidget {
-  const UpdateCard({super.key});
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: updater,
-    builder: (context, _) {
-      final u = updater.available;
-      if (u == null) return const SizedBox.shrink();
-      final p = updater.progress;
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-        child: GlassBox(
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'LOOP ${u.version} is ready',
-                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-              ),
-              if (u.notes.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(u.notes, maxLines: 8, overflow: TextOverflow.ellipsis),
-                ),
-              if (updater.error != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(
-                    updater.error!,
-                    style: TextStyle(color: Theme.of(context).colorScheme.error),
-                  ),
-                ),
-              const SizedBox(height: 12),
-              if (p != null)
-                LinearProgressIndicator(value: p == 0 ? null : p)
-              else
-                FilledButton(onPressed: updater.install, child: const Text('Update now')),
-            ],
-          ),
-        ),
-      );
-    },
   );
 }

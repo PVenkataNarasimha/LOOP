@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
@@ -13,6 +14,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
+import 'plugin_repo.dart';
 
 // ---- Native bridge --------------------------------------------------------
 
@@ -49,50 +51,52 @@ Future<dynamic> _native(Json op) async {
 
 // ---- Catalogue ------------------------------------------------------------
 
-class PluginInfo {
-  PluginInfo(Json j)
-    : id = j['id'] as String,
-      name = j['name'] as String,
-      type = j['type'] as String,
-      version = '${j['version']}',
-      description = '${j['description'] ?? ''}',
-      asset = j['asset'] as String;
-  final String id, name, type, version, description, asset;
-
-  String get typeLabel => switch (type) {
-    'content-resolver' => 'Music source',
-    'content-importer' => 'Playlist importer',
-    'chart-provider' => 'Charts',
-    'lyrics-provider' => 'Lyrics',
-    _ => 'Search suggestions',
-  };
-}
-
 class PluginManager extends ChangeNotifier {
   late final Directory _dir;
   late final SharedPreferences _prefs;
-  String repo = '', tag = '';
-  List<PluginInfo> catalogue = [];
+  List<PluginRepo> repos = [];
+  final Map<String, PluginInfo> installed = {};
   final Map<String, String> loaded = {}; // id -> type
   final Set<String> busy = {};
   final Set<String> updates = {};
   final Map<String, String> errors = {};
-  Map<String, Json> _assets = {};
+  final Map<String, Map<String, String>> _digests = {}; // release -> file -> digest
+
+  /// Every plugin offered, where the first repository wins for a repeated id.
+  List<PluginInfo> get catalogue {
+    final seen = <String>{};
+    return [
+      for (final r in repos)
+        for (final p in r.plugins)
+          if (seen.add(p.id)) p,
+    ];
+  }
 
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
     _dir = Directory('${(await getApplicationSupportDirectory()).path}/plugins');
     await _dir.create(recursive: true);
-    final repoJson = jsonDecode(await rootBundle.loadString('assets/repository.json')) as Json;
-    repo = repoJson['repo'] as String;
-    tag = repoJson['tag'] as String;
-    catalogue = (repoJson['plugins'] as List)
-        .map((p) => PluginInfo((p as Map).cast<String, dynamic>()))
-        .toList();
-    final installed = await _native({'op': 'list', 'dir': _dir.path}) as List;
-    await Future.wait(installed.map((m) => _load((m as Map)['id'] as String)));
+    await _readRepos();
+    final found = await _native({'op': 'list', 'dir': _dir.path}) as List;
+    await Future.wait(
+      found.map((m) {
+        final info = _fromManifest(m as Map);
+        installed[info.id] = info;
+        return _load(info.id);
+      }),
+    );
+    _findUpdates();
     notifyListeners();
   }
+
+  static PluginInfo _fromManifest(Map m) => PluginInfo(
+    '${m['id']}',
+    '${m['name']}',
+    '${m['type']}',
+    '${m['version']}',
+    '${m['description'] ?? ''}',
+    '',
+  );
 
   Future<void> _load(String id) async {
     try {
@@ -100,6 +104,7 @@ class PluginManager extends ChangeNotifier {
       loaded[id] = m['type'] as String;
       errors.remove(id);
     } catch (e) {
+      loaded.remove(id);
       errors[id] = '$e';
     }
   }
@@ -122,78 +127,223 @@ class PluginManager extends ChangeNotifier {
   }
 
   String nameOf(String id) =>
-      catalogue.where((p) => p.id == id).map((p) => p.name).firstOrNull ?? id;
+      installed[id]?.name ??
+      catalogue.where((p) => p.id == id).map((p) => p.name).firstOrNull ??
+      id;
 
-  /// Reads the newest release so updates and checksums come from GitHub.
-  Future<void> refreshRepository() async {
-    final r = await http
-        .get(
-          Uri.parse('https://api.github.com/repos/$repo/releases/latest'),
-          headers: {'Accept': 'application/vnd.github+json'},
-        )
-        .timeout(const Duration(seconds: 15));
-    if (r.statusCode != 200) throw PluginException('Repository returned ${r.statusCode}');
-    final j = jsonDecode(r.body) as Json;
-    tag = j['tag_name'] as String;
-    _assets = {
-      for (final a in (j['assets'] as List).cast<Map>())
-        a['name'] as String: a.cast<String, dynamic>(),
-    };
-    updates.clear();
-    for (final p in catalogue) {
-      final digest = _assets[p.asset]?['digest'] as String?;
-      final have = _prefs.getString('digest.${p.id}');
-      if (loaded.containsKey(p.id) && digest != null && have != null && digest != have) {
-        updates.add(p.id);
+  // ---- Repositories ---------------------------------------------------------
+
+  Future<PluginRepo> _bundled() async {
+    final j = jsonDecode(await rootBundle.loadString('assets/repository.json')) as Json;
+    return PluginRepo.parse({
+      ...j,
+      'plugins': [
+        for (final p in (j['plugins'] as List).cast<Map>())
+          {
+            ...p,
+            'download_url':
+                'https://github.com/${j['repo']}/releases/download/${j['tag']}/${p['asset']}',
+          },
+      ],
+    }, defaultRepoUrl);
+  }
+
+  Future<void> _readRepos() async {
+    final saved = _prefs.getString('repos');
+    if (saved == null) {
+      repos = [await _bundled()];
+      return;
+    }
+    repos = [];
+    for (final r in (jsonDecode(saved) as List).cast<Map>()) {
+      try {
+        repos.add(PluginRepo.parse(r, '${r['url']}'));
+      } catch (_) {
+        // Skip a repository that can no longer be read.
       }
     }
+  }
+
+  Future<void> _saveRepos() async {
+    await _prefs.setString('repos', jsonEncode([for (final r in repos) r.toJson()]));
+    _findUpdates();
     notifyListeners();
   }
+
+  Future<Uint8List> _download(String url, int limit) async {
+    final client = http.Client();
+    try {
+      final r = await client
+          .send(http.Request('GET', Uri.parse(url)))
+          .timeout(const Duration(seconds: 20));
+      if (r.statusCode != 200) throw PluginException('Download failed (${r.statusCode})');
+      final out = BytesBuilder(copy: false);
+      await for (final chunk in r.stream.timeout(const Duration(seconds: 30))) {
+        out.add(chunk);
+        if (out.length > limit) throw PluginException('The file is too large');
+      }
+      return out.takeBytes();
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<PluginRepo> _fetchRepo(String url) async {
+    if (!isHttps(url)) throw PluginException('Use a link that starts with https://');
+    final body = utf8.decode(await _download(url, 1024 * 1024), allowMalformed: true);
+    try {
+      return PluginRepo.parse(jsonDecode(body), url);
+    } on FormatException catch (e) {
+      throw PluginException(
+        e.message.startsWith('Unexpected') ? 'This link is not a plugin repository' : e.message,
+      );
+    }
+  }
+
+  Future<PluginRepo> addRepo(String url) async {
+    final clean = url.trim();
+    if (repos.any((r) => r.url == clean)) throw PluginException('Already added');
+    final repo = await _fetchRepo(clean);
+    repos.add(repo);
+    await _saveRepos();
+    return repo;
+  }
+
+  Future<void> removeRepo(PluginRepo repo) async {
+    repos.remove(repo);
+    await _saveRepos();
+  }
+
+  Future<void> restoreDefaultRepo() async {
+    if (repos.every((r) => r.url != defaultRepoUrl)) {
+      repos.insert(0, await _bundled());
+      await _saveRepos();
+    }
+  }
+
+  /// Reloads every repository; returns how many could not be reached.
+  Future<int> refreshRepos() async {
+    var failed = 0;
+    _digests.clear();
+    final fresh = <PluginRepo>[];
+    for (final r in List.of(repos)) {
+      try {
+        fresh.add(await _fetchRepo(r.url));
+      } catch (_) {
+        failed++;
+        fresh.add(r);
+      }
+    }
+    repos = fresh;
+    await _saveRepos();
+    for (final p in catalogue) {
+      final have = _prefs.getString('digest.${p.id}');
+      if (!installed.containsKey(p.id) || have == null) continue;
+      final digest = await _digestFor(p.url);
+      if (digest != null && digest != have) updates.add(p.id);
+    }
+    notifyListeners();
+    return failed;
+  }
+
+  void _findUpdates() {
+    updates
+      ..clear()
+      ..addAll([
+        for (final p in catalogue)
+          if (installed[p.id] case final have? when newerPlugin(p.version, have.version)) p.id,
+      ]);
+  }
+
+  static final _release = RegExp(
+    r'^https://github\.com/([\w.-]+/[\w.-]+)/releases/download/([^/]+)/([^/?]+)$',
+  );
+
+  /// GitHub publishes a checksum for each release file; other hosts do not.
+  Future<String?> _digestFor(String url) async {
+    final m = _release.firstMatch(url);
+    if (m == null) return null;
+    final key = '${m[1]}/${m[2]}';
+    if (!_digests.containsKey(key)) {
+      try {
+        final body = await _download(
+          'https://api.github.com/repos/${m[1]}/releases/tags/${m[2]}',
+          2 * 1024 * 1024,
+        );
+        final j = jsonDecode(utf8.decode(body)) as Json;
+        _digests[key] = {
+          for (final a in (j['assets'] as List).cast<Map>())
+            if (a['digest'] is String) '${a['name']}': a['digest'] as String,
+        };
+      } catch (_) {
+        return null;
+      }
+    }
+    return _digests[key]?[Uri.decodeComponent(m[3]!)];
+  }
+
+  // ---- Installing -----------------------------------------------------------
 
   Future<void> install(PluginInfo p) async {
     if (!busy.add(p.id)) return;
     errors.remove(p.id);
     notifyListeners();
+    final tmp = File('${(await getTemporaryDirectory()).path}/${p.id}.bex');
     try {
-      final url =
-          _assets[p.asset]?['browser_download_url'] as String? ??
-          'https://github.com/$repo/releases/download/$tag/${p.asset}';
-      final r = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 60));
-      if (r.statusCode != 200) throw PluginException('Download failed (${r.statusCode})');
-      final digest = 'sha256:${sha256.convert(r.bodyBytes)}';
-      final expected = _assets[p.asset]?['digest'] as String?;
+      final bytes = await _download(p.url, 20 * 1024 * 1024);
+      final digest = 'sha256:${sha256.convert(bytes)}';
+      final expected = await _digestFor(p.url);
       if (expected != null && expected != digest) {
         throw PluginException('Checksum did not match; not installed');
       }
-      final tmp = File('${(await getTemporaryDirectory()).path}/${p.asset}');
-      await tmp.writeAsBytes(r.bodyBytes);
-      final m = await _native({'op': 'install', 'file': tmp.path, 'dir': _dir.path}) as Map;
-      await tmp.delete();
-      if (m['id'] != p.id) {
-        await _native({'op': 'remove', 'id': m['id'], 'dir': _dir.path});
-        throw PluginException('Unexpected plugin id ${m['id']}');
-      }
-      await _prefs.setString('digest.${p.id}', digest);
-      updates.remove(p.id);
-      await _load(p.id);
+      await tmp.writeAsBytes(bytes);
+      final m = await _native({'op': 'inspect', 'file': tmp.path}) as Map;
+      if (m['id'] != p.id) throw PluginException('The file is a different plugin (${m['id']})');
+      await _install(tmp.path, digest);
     } catch (e) {
       errors[p.id] = '$e';
     } finally {
+      if (await tmp.exists()) await tmp.delete();
       busy.remove(p.id);
       notifyListeners();
     }
   }
 
-  Future<void> installAll() async {
-    for (final p in catalogue) {
-      if (!loaded.containsKey(p.id) || updates.contains(p.id)) await install(p);
+  Future<PluginInfo> _install(String path, String digest) async {
+    final info = _fromManifest(
+      await _native({'op': 'install', 'file': path, 'dir': _dir.path}) as Map,
+    );
+    installed[info.id] = info;
+    await _prefs.setString('digest.${info.id}', digest);
+    updates.remove(info.id);
+    await _load(info.id);
+    return info;
+  }
+
+  /// Reads a .bex file chosen by the user, without installing it.
+  Future<PluginInfo> inspectFile(String path) async =>
+      _fromManifest(await _native({'op': 'inspect', 'file': path}) as Map);
+
+  Future<void> installFile(String path) async {
+    final digest = 'sha256:${sha256.convert(await File(path).readAsBytes())}';
+    final info = await _install(path, digest);
+    notifyListeners();
+    if (errors[info.id] != null) throw PluginException(errors[info.id]!);
+  }
+
+  Future<void> installAll(List<PluginInfo> list) async {
+    for (final p in list) {
+      if (!installed.containsKey(p.id) || updates.contains(p.id)) await install(p);
     }
   }
 
   Future<void> remove(String id) async {
     await _native({'op': 'remove', 'id': id, 'dir': _dir.path});
+    installed.remove(id);
     loaded.remove(id);
+    errors.remove(id);
     updates.remove(id);
+    await _prefs.remove('digest.$id');
     notifyListeners();
   }
 

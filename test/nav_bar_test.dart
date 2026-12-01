@@ -22,14 +22,14 @@ void main() {
       ),
     );
     expect(tester.getSize(find.byType(LoopNavBar)).height, 64);
-    for (final t in ['Home', 'Search', 'Library', 'Plugins']) {
+    for (final t in ['Home', 'Search', 'Library', 'Settings']) {
       expect(find.text(t), findsOneWidget);
     }
     final gap =
         tester.getTopLeft(find.byIcon(Icons.home_rounded)).dy -
         tester.getTopLeft(find.byType(LoopNavBar)).dy;
     expect(gap, lessThan(20));
-    await tester.tap(find.text('Plugins'));
+    await tester.tap(find.text('Settings'));
     expect(tapped, 3);
   });
 

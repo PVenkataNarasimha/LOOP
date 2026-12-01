@@ -8,10 +8,12 @@ import 'package:loop/core/models.dart';
 import 'package:loop/core/player.dart';
 import 'package:loop/core/plugins.dart';
 import 'package:loop/main.dart';
-import 'package:loop/ui/customize.dart';
+import 'package:loop/core/plugin_repo.dart';
 import 'package:loop/ui/glass.dart';
+import 'package:loop/ui/home.dart';
 import 'package:loop/ui/nav_bar.dart';
 import 'package:loop/ui/now_playing.dart';
+import 'package:loop/ui/settings.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -35,6 +37,12 @@ Future<void> shot(WidgetTester t, String name) async {
   }
 }
 
+Future<void> settle(WidgetTester t) async {
+  for (var i = 0; i < 4; i++) {
+    await t.pump(const Duration(milliseconds: 250));
+  }
+}
+
 void main() {
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -55,7 +63,23 @@ void main() {
     } catch (_) {
       // No native library or storage in tests.
     }
+    const p = PluginInfo(
+      'content-resolver.t.one',
+      'One',
+      'content-resolver',
+      '1',
+      'Plays music',
+      'https://x.example/1.bex',
+    );
+    plugins.repos = [
+      const PluginRepo('https://x.example/r.json', 'Test repo', 'For tests', '2026-12-01', [p]),
+    ];
+    plugins.installed[p.id] = p;
     library = Library()
+      ..playlists = [
+        Playlist('1', 'Road trip with a very long playlist name', []),
+        Playlist('2', 'Focus', []),
+      ]
       ..recent = [
         for (var i = 1; i < 8; i++)
           Track(id: 'p::$i', title: 'Song number $i', artist: 'Artist $i'),
@@ -78,7 +102,7 @@ void main() {
         Icons.home_rounded,
         Icons.search_rounded,
         Icons.library_music_rounded,
-        Icons.extension_rounded,
+        Icons.settings_rounded,
       ].indexed) {
         final bar = find.byType(name == 'landscape' ? LoopNavRail : LoopNavBar);
         await t.tap(find.descendant(of: bar, matching: find.byIcon(icon)));
@@ -87,15 +111,47 @@ void main() {
         await shot(t, '$name-$i');
       }
     }
-    await t.tap(find.text('Customize').first, warnIfMissed: false);
-    await t.pump();
-    await t.pump(const Duration(milliseconds: 600));
-    await t.pump(const Duration(milliseconds: 600));
-    if (find.byType(CustomizePage).evaluate().isNotEmpty) {
-      await shot(t, 'customize-landscape');
-      await size(t, portrait);
-      expect(find.byType(CustomizePage), findsOneWidget, reason: 'rotation kept the page');
-      await shot(t, 'customize-portrait');
+    final list = find
+        .descendant(of: find.byType(SettingsScreen), matching: find.byType(Scrollable))
+        .first;
+    for (final (name, s) in [('landscape', landscape), ('portrait', portrait)]) {
+      await size(t, s);
+      for (final label in ['Plugins', 'Playback', 'Colours', 'Home', 'Data', 'Updates']) {
+        final row = find.widgetWithText(ListTile, label);
+        await t.scrollUntilVisible(row, 160, scrollable: list);
+        await Scrollable.ensureVisible(t.element(row), alignment: 0.3);
+        await settle(t);
+        await t.tap(row);
+        await settle(t);
+        expect(find.byType(SettingsPage), findsOneWidget, reason: label);
+        await shot(t, 'settings-$label-$name');
+        if (label == 'Plugins') {
+          await t.tap(find.text('Store'));
+          await settle(t);
+          await shot(t, 'store-$name');
+          await t.tap(find.textContaining('Test repo'));
+          await settle(t);
+          await shot(t, 'repo-$name');
+          await t.tap(find.byType(BackButton).last);
+          await settle(t);
+        }
+        await t.tap(find.byType(BackButton).last);
+        await settle(t);
+        await t.drag(list, const Offset(0, 3000));
+        await settle(t);
+      }
+    }
+    await size(t, portrait);
+    await t.tap(
+      find.descendant(of: find.byType(LoopNavBar), matching: find.byIcon(Icons.home_rounded)),
+    );
+    await settle(t);
+    for (final f in ['Playlists', 'Recents', 'For you', 'Charts']) {
+      await t.ensureVisible(find.widgetWithText(FilterPill, f));
+      await settle(t);
+      await t.tap(find.widgetWithText(FilterPill, f));
+      await settle(t);
+      await shot(t, 'home-$f');
     }
     openNowPlaying(t.element(find.byType(Shell)));
     await t.pump();

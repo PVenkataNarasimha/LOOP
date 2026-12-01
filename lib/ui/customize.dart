@@ -2,148 +2,103 @@ import 'package:material_ui/material_ui.dart';
 
 import 'glass.dart';
 import 'look.dart';
+import 'settings.dart';
 
 const _swatches = [
   0xFF4FC3B0, 0xFF5B8CFF, 0xFF8E7BFF, 0xFFD46BD0, 0xFFFF5C7A, //
   0xFFFF7A45, 0xFFFFB020, 0xFFB5D334, 0xFF3CCB6C, 0xFF36C2E8,
 ];
 
-class CustomizePage extends StatelessWidget {
-  const CustomizePage({super.key});
+enum LookSection {
+  colours('Colours', 'Theme and accent colour', Icons.palette_rounded, true),
+  glass('Glass', 'Style, blur, tint and corners', Icons.blur_on_rounded, true),
+  background('Background', 'Style, darkness and movement', Icons.wallpaper_rounded, true),
+  text('Text', 'Font and size', Icons.text_fields_rounded, true),
+  home('Home', 'What Home shows', Icons.home_rounded, false),
+  navigation(
+    'Navigation bar',
+    'Labels, height and start tab',
+    Icons.space_dashboard_rounded,
+    false,
+  ),
+  mini('Mini player', 'Width and controls', Icons.call_to_action_rounded, false),
+  playing('Now playing', 'Cover shape and size', Icons.album_rounded, false),
+  lyrics('Lyrics', 'Position and size', Icons.lyrics_rounded, false);
+
+  const LookSection(this.title, this.subtitle, this.icon, this.general);
+  final String title, subtitle;
+  final IconData icon;
+  final bool general;
+}
+
+class LookPage extends StatelessWidget {
+  const LookPage(this.section, {super.key});
+  final LookSection section;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: Stack(
-      children: [
-        const Positioned.fill(child: ArtBackdrop()),
-        SafeArea(
-          bottom: false,
-          child: ListenableBuilder(
-            listenable: look,
-            builder: (context, _) => Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 760),
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 180),
-                  children: [
-                    Row(
-                      children: [
-                        const BackButton(),
-                        const Expanded(
-                          child: Text(
-                            'Customize',
-                            style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900),
-                          ),
-                        ),
-                        TextButton(onPressed: () => _reset(context), child: const Text('Reset')),
-                      ],
-                    ),
-                    _group('Colours', [
-                      _choice('Theme', ThemeMode.values, look.mode, (v) => look.set(mode: v)),
-                      _switch('Pure black in dark theme', 'black'),
-                      const _AccentPicker(),
-                    ]),
-                    _group('Glass', [
-                      _choice('Style', Glass.values, look.glass, (v) => look.set(glass: v)),
-                      _slider('Blur', 'blur', 0, 2),
-                      _slider('Tint', 'tint', -0.35, 0.35),
-                      _slider('Corner roundness', 'corner', 0, 1.6),
-                    ]),
-                    _group('Background', [
-                      _choice(
-                        'Style',
-                        Backdrop.values,
-                        look.backdrop,
-                        (v) => look.set(backdrop: v),
-                      ),
-                      _slider('Darkness', 'dim', 0.2, 0.95),
-                      _slider('Movement speed', 'motion', 0.25, 3),
-                    ]),
-                    _group('Text', [
-                      _choice('Font', LoopFont.values, look.font, (v) => look.set(font: v)),
-                      _slider('Text size', 'text', 0.8, 1.4),
-                    ]),
-                    _group('Navigation bar', [
-                      _choice('Labels', NavLabels.values, look.labels, (v) => look.set(labels: v)),
-                      _slider('Height', 'navHeight', 52, 84),
-                      _switch('Fade content behind the bar', 'fade'),
-                      _choiceIndex(
-                        'Open LOOP on',
-                        const ['Home', 'Search', 'Library', 'Plugins'],
-                        look.n('start').round(),
-                        (i) => look.number('start', i.toDouble()),
-                      ),
-                    ]),
-                    _group('Mini player', [
-                      _choice('Width', BarWidth.values, look.bar, (v) => look.set(bar: v)),
-                      _switch('Show progress line', 'progress'),
-                      _switch('Show next button', 'next'),
-                    ]),
-                    _group('Now playing', [
-                      _choice('Cover', CoverShape.values, look.cover, (v) => look.set(cover: v)),
-                      _slider('Cover size', 'cover', 0.6, 1),
-                    ]),
-                    _group('Lyrics', [
-                      _choice(
-                        'Position',
-                        LyricsAlign.values,
-                        look.lyricsAlign,
-                        (v) => look.set(lyricsAlign: v),
-                      ),
-                      _slider('Size', 'lyrics', 18, 44),
-                      _switch('Dim lines that are not playing', 'dimLyrics'),
-                    ]),
-                    _group('Home', [
-                      _switch('Show LOOP title', 'title'),
-                      _switch('Show listen again', 'recent'),
-                      _switch('Show recommendations', 'sections'),
-                      _switch('Show charts', 'charts'),
-                      _slider('Card size', 'card', 100, 220),
-                    ]),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: look,
+    builder: (context, _) => SettingsPage(
+      title: section.title,
+      children: [SettingsGroup(children: _items())],
     ),
   );
 
-  Future<void> _reset(BuildContext context) async {
-    final yes = await showDialog<bool>(
-      context: context,
-      builder: (d) => AlertDialog(
-        title: const Text('Reset the look?'),
-        content: const Text('Your music, playlists and plugins are not affected.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('Reset')),
-        ],
+  List<Widget> _items() => switch (section) {
+    LookSection.colours => [
+      _choice('Theme', ThemeMode.values, look.mode, (v) => look.set(mode: v)),
+      _switch('Pure black in dark theme', 'black'),
+      const _AccentPicker(),
+    ],
+    LookSection.glass => [
+      _choice('Style', Glass.values, look.glass, (v) => look.set(glass: v)),
+      _slider('Blur', 'blur', 0, 2),
+      _slider('Tint', 'tint', -0.35, 0.35),
+      _slider('Corner roundness', 'corner', 0, 1.6),
+    ],
+    LookSection.background => [
+      _choice('Style', Backdrop.values, look.backdrop, (v) => look.set(backdrop: v)),
+      _slider('Darkness', 'dim', 0.2, 0.95),
+      _slider('Movement speed', 'motion', 0.25, 3),
+    ],
+    LookSection.text => [
+      _choice('Font', LoopFont.values, look.font, (v) => look.set(font: v)),
+      _slider('Text size', 'text', 0.8, 1.4),
+    ],
+    LookSection.home => [
+      _switch('Show LOOP title', 'title'),
+      _switch('Show your playlists', 'quick'),
+      _switch('Show recently played', 'recent'),
+      _switch('Show recommendations', 'sections'),
+      _switch('Show charts', 'charts'),
+      _slider('Card size', 'card', 100, 220),
+    ],
+    LookSection.navigation => [
+      _choice('Labels', NavLabels.values, look.labels, (v) => look.set(labels: v)),
+      _slider('Height', 'navHeight', 52, 84),
+      _switch('Fade content behind the bar', 'fade'),
+      _choiceIndex(
+        'Open LOOP on',
+        const ['Home', 'Search', 'Library', 'Settings'],
+        look.n('start').round(),
+        (i) => look.number('start', i.toDouble()),
       ),
-    );
-    if (yes == true) look.reset();
-  }
-
-  Widget _group(String title, List<Widget> children) => Padding(
-    padding: const EdgeInsets.only(bottom: 14),
-    child: GlassBox(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Material(
-        type: MaterialType.transparency,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-            ),
-            ...children,
-          ],
-        ),
-      ),
-    ),
-  );
+    ],
+    LookSection.mini => [
+      _choice('Width', BarWidth.values, look.bar, (v) => look.set(bar: v)),
+      _switch('Show progress line', 'progress'),
+      _switch('Show next button', 'next'),
+    ],
+    LookSection.playing => [
+      _choice('Cover', CoverShape.values, look.cover, (v) => look.set(cover: v)),
+      _slider('Cover size', 'cover', 0.6, 1),
+    ],
+    LookSection.lyrics => [
+      _choice('Position', LyricsAlign.values, look.lyricsAlign, (v) => look.set(lyricsAlign: v)),
+      _slider('Size', 'lyrics', 18, 44),
+      _switch('Dim lines that are not playing', 'dimLyrics'),
+    ],
+  };
 
   Widget _choice<T extends Enum>(String label, List<T> values, T now, void Function(T) set) =>
       _choiceIndex(

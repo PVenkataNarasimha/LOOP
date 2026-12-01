@@ -39,12 +39,15 @@ class Updater extends ChangeNotifier {
   AppUpdate? available;
   double? progress;
   String? error;
+  bool checking = false;
 
   Future<void> check() async {
     version = (await PackageInfo.fromPlatform()).version;
     notifyListeners();
-    if (updateRepo.isEmpty) return;
+    if (updateRepo.isEmpty || checking) return;
     error = null;
+    checking = true;
+    notifyListeners();
     try {
       final r = await http
           .get(
@@ -71,8 +74,10 @@ class Updater extends ChangeNotifier {
       }
     } catch (e) {
       error = 'Could not check for updates';
+    } finally {
+      checking = false;
+      notifyListeners();
     }
-    notifyListeners();
   }
 
   Future<void> install() async {

@@ -45,6 +45,7 @@ pub struct Manifest {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Op {
+    Inspect { file: String },
     Install { file: String, dir: String },
     List { dir: String },
     Load { id: String, dir: String },
@@ -148,6 +149,7 @@ fn strip_prefix(v: &mut Value, prefix: &str) {
 
 fn run(op: Op) -> Result<Value, String> {
     match op {
+        Op::Inspect { file } => Ok(json!(unpack(&file)?.0)),
         Op::Install { file, dir } => {
             let (m, raw, wasm) = unpack(&file)?;
             let path = Path::new(&dir).join(&m.id);

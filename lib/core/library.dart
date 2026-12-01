@@ -76,6 +76,11 @@ class Library extends ChangeNotifier {
     _changed();
   }
 
+  void clearRecent() {
+    recent.clear();
+    _changed();
+  }
+
   Playlist create(String name) {
     final p = Playlist(DateTime.now().microsecondsSinceEpoch.toString(), name, []);
     playlists.insert(0, p);

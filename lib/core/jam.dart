@@ -51,6 +51,7 @@ Json shareTrack(Track t) {
   final j = t.toJson();
   if (t.isLocal) j['id'] = 'match::${t.artist}|${t.title}';
   if (!(t.art ?? '').startsWith('http')) j['art'] = null;
+  if (t.by != null) j['by'] = t.by;
   return j;
 }
 
@@ -73,6 +74,7 @@ Track? receiveTrack(dynamic v) {
     album: text('album', 400),
     art: art != null && art.startsWith('http') ? art : null,
     durationMs: d is int && d >= 0 && d < 86400000 ? d : null,
+    by: text('by', 40)?.replaceAll(RegExp(r'[\x00-\x1f]'), ''),
   );
 }
 
@@ -93,6 +95,9 @@ abstract class JamPlayer {
   /// Sends button presses to the host while a guest; null restores normal use.
   set remote(void Function(String op, Json data)? send);
   void mute(bool value);
+
+  /// Name put on songs added on this phone while hosting.
+  set localName(String? name);
 }
 
 enum JamRole { none, host, guest }
@@ -160,6 +165,7 @@ class Jam extends ChangeNotifier {
       code = encodeJamCode(address, _secret);
       role = JamRole.host;
       members = ['$name (host)'];
+      player.localName = name;
       _server!.listen(_accept, onError: (_) {});
       player.changes.addListener(_broadcast);
       _beat = Timer.periodic(const Duration(seconds: 2), (_) => _broadcast());
@@ -245,7 +251,8 @@ class Jam extends ChangeNotifier {
         if (adding) {
           final t = receiveTrack(data['track']);
           if (t == null || player.jamQueue.length >= 500) return;
-          player.run(op, {'track': t});
+          // The name comes from the connection, never from the message.
+          player.run(op, {'track': t.addedBy(g.name)});
         } else if (op == 'jump' || op == 'remove') {
           final i = player.jamQueue.indexWhere((t) => shareTrack(t)['id'] == data['id']);
           if (i >= 0) player.run(op, {'index': i});
@@ -269,7 +276,11 @@ class Jam extends ChangeNotifier {
     final from = max(0, i - 5), to = min(q.length, max(0, i) + 60);
     return {
       'type': 'state',
-      if (full) 'tracks': [for (final t in q.sublist(min(from, to), to)) shareTrack(t)],
+      if (full)
+        'tracks': [
+          for (final t in q.sublist(min(from, to), to))
+            shareTrack(t.by == null ? t.addedBy(_name) : t),
+        ],
       'index': i - from,
       'id': i >= 0 && i < q.length ? shareTrack(q[i])['id'] : null,
       'playing': player.jamPlaying,
@@ -389,12 +400,20 @@ class Jam extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Who added [t], while a LAN session is on.
+  String? addedBy(Track t) => switch (role) {
+    JamRole.none => null,
+    JamRole.host => t.by ?? _name,
+    JamRole.guest => t.by,
+  };
+
   // ---- Shared --------------------------------------------------------------
 
   Future<void> leave({bool keepError = false}) async {
     _leaving = true;
     _beat?.cancel();
     player.changes.removeListener(_broadcast);
+    player.localName = null;
     if (role == JamRole.guest) {
       player.remote = null;
       player.mute(false);

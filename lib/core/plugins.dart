@@ -392,23 +392,36 @@ class PluginManager extends ChangeNotifier {
     return all;
   }
 
-  Future<List<String>> suggest(String query) async {
-    final out = <String>{};
+  /// Suggestions with pictures first, then plain text.
+  Future<List<Suggestion>> suggest(String query) async {
+    final found = <String, Suggestion>{};
     await Future.wait(
       ofType('search-suggestion-provider').map((id) async {
         try {
           final d = await _call(id, 'SearchSuggestionProvider', {
             'GetSuggestions': {'query': query, 'limit': 5, 'include_entities': true},
           }) as List;
-          for (final s in d.cast<Map>()) {
-            out.add(s['type'] == 'Query' ? '${s['data']}' : '${(s['data'] as Map)['title']}');
+          for (final s in d.map(Suggestion.fromPlugin).whereType<Suggestion>()) {
+            final key = '${s.kind?.name}|${s.title.toLowerCase()}|${s.subtitle.toLowerCase()}';
+            if (found[key]?.art == null) found[key] = s;
           }
         } catch (_) {
           // Suggestions are optional; a failing provider is simply left out.
         }
       }),
     );
-    return out.take(10).toList();
+    int rank(Suggestion s) => s.art != null ? 0 : (s.kind != null ? 2 : 1);
+    final list = found.values.toList();
+    return [for (var r = 0; r < 3; r++) ...list.where((s) => rank(s) == r)].take(12).toList();
+  }
+
+  /// Looks up a cover for a song that came without one.
+  Future<String?> artFor(Track t) async {
+    try {
+      return (await _match(t)).art;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<Collection> open(Entry e) async {
@@ -578,6 +591,7 @@ class PluginManager extends ChangeNotifier {
         DateTime.now().microsecondsSinceEpoch.toString(),
         '${info['title']}',
         rows.map((r) => Track.fromImport((r as Map).cast<String, dynamic>())).toList(),
+        info['thumbnail_url'] as String?,
       );
     }
     throw PluginException('No installed importer supports this link');

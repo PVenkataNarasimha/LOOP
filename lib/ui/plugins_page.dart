@@ -172,10 +172,7 @@ class _PluginsPageState extends State<PluginsPage> {
           padding: const EdgeInsets.only(bottom: 14),
           child: FilledButton.icon(
             onPressed: plugins.busy.isEmpty
-                ? () => plugins.installAll([
-                    for (final id in plugins.updates)
-                      ?offered[id],
-                  ])
+                ? () => plugins.installAll([for (final id in plugins.updates) ?offered[id]])
                 : null,
             icon: const Icon(Icons.download_rounded),
             label: Text('Update all (${plugins.updates.length})'),

@@ -49,19 +49,37 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   final sleepAt = ValueNotifier<DateTime?>(null);
   Timer? _sleep;
 
-  /// Pauses this phone after [minutes]; 0 turns the timer off.
-  void sleepIn(int minutes) {
+  /// Leaves the LAN session, so a guest can sleep without pausing everyone.
+  void Function()? leaveLan;
+
+  /// Pauses this phone after [d]; zero turns the timer off.
+  void sleepFor(Duration d) {
     _sleep?.cancel();
-    if (minutes <= 0) {
+    if (d <= Duration.zero) {
       sleepAt.value = null;
       return;
     }
-    sleepAt.value = DateTime.now().add(Duration(minutes: minutes));
-    _sleep = Timer(Duration(minutes: minutes), () {
+    sleepAt.value = DateTime.now().add(d);
+    _sleep = Timer(d, () {
       sleepAt.value = null;
-      pause();
+      if (_remote != null) leaveLan?.call();
+      _audio.pause();
     });
   }
+
+  // ---- Messages -------------------------------------------------------------
+
+  /// Short messages for the screen; the number makes repeats count as new.
+  final notice = ValueNotifier<(int, String)>((0, ''));
+  void _say(String text) => notice.value = (notice.value.$1 + 1, text);
+
+  String? _localName;
+  @override
+  set localName(String? name) => _localName = name;
+  Track _mine(Track t) => t.by == null && _localName != null ? t.addedBy(_localName) : t;
+  void _sayAdded(Track t) => _say(
+    t.by != null && t.by != _localName ? '${t.by} added ${t.title}' : 'Added to queue: ${t.title}',
+  );
 
   // ---- Jam -------------------------------------------------------------------
 
@@ -159,7 +177,11 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
 
   Future<void> playAll(List<Track> list, [int start = 0]) async {
     if (list.isEmpty) return;
-    if (_sent('add', {'track': shareTrack(list[start])})) return;
+    if (_sent('add', {'track': shareTrack(list[start])})) {
+      _say('Added to the LAN queue: ${list[start].title}');
+      return;
+    }
+    list = list.map(_mine).toList();
     _ordered = List.of(list);
     shuffled.value = false;
     tracks.value = List.of(list);
@@ -173,9 +195,12 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
     if (_remote != null) return;
     try {
       final more = await plugins.radio(t);
-      if (tracks.value.length == 1 && current.value?.id == t.id) {
-        tracks.value = [t, ...more.where((m) => m.id != t.id)];
-        _ordered = List.of(tracks.value);
+      // Songs added meanwhile stay ahead of the similar ones.
+      if (tracks.value.firstOrNull?.id == t.id && current.value?.id == t.id) {
+        final have = {for (final q in tracks.value) q.id};
+        final extra = more.where((m) => have.add(m.id)).map(_mine).toList();
+        tracks.value = [...tracks.value, ...extra];
+        _ordered = [..._ordered, ...extra];
         _publish();
       }
     } catch (_) {
@@ -184,22 +209,32 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   }
 
   void addNext(Track t) {
-    if (_sent('addNext', {'track': shareTrack(t)})) return;
+    if (_sent('addNext', {'track': shareTrack(t)})) {
+      _say('Added to the LAN queue: ${t.title}');
+      return;
+    }
+    t = _mine(t);
     if (current.value == null) {
       playAll([t]);
       return;
     }
+    _sayAdded(t);
     tracks.value = List.of(tracks.value)..insert(index + 1, t);
     _ordered.add(t);
     _publish();
   }
 
   void addLast(Track t) {
-    if (_sent('add', {'track': shareTrack(t)})) return;
+    if (_sent('add', {'track': shareTrack(t)})) {
+      _say('Added to the LAN queue: ${t.title}');
+      return;
+    }
+    t = _mine(t);
     if (current.value == null) {
       playAll([t]);
       return;
     }
+    _sayAdded(t);
     tracks.value = [...tracks.value, t];
     _ordered.add(t);
     _publish();

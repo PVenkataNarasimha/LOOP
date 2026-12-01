@@ -324,6 +324,31 @@ class Cover extends StatelessWidget {
   }
 }
 
+/// A playlist's own cover, or a grid of its songs' covers.
+class PlaylistCover extends StatelessWidget {
+  const PlaylistCover(this.playlist, {super.key, required this.size, this.radius = 14});
+  final Playlist playlist;
+  final double size, radius;
+
+  @override
+  Widget build(BuildContext context) {
+    final arts = playlist.covers;
+    if (playlist.art != null || arts.length < 4) {
+      return Cover(playlist.art ?? arts.firstOrNull, size: size, radius: radius);
+    }
+    Widget row(int i) => Row(
+      children: [for (final a in arts.sublist(i, i + 2)) Cover(a, size: size / 2, radius: 0)],
+    );
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(radius * look.n('corner')),
+      child: SizedBox.square(
+        dimension: size,
+        child: Column(children: [row(0), row(2)]),
+      ),
+    );
+  }
+}
+
 /// Forgets downloaded covers.
 Future<void> clearImages() async {
   imageCache
@@ -347,11 +372,25 @@ String clock(Duration d) => '${d.inMinutes}:${(d.inSeconds % 60).toString().padL
 // ---- Shared track widgets ---------------------------------------------------
 
 class TrackTile extends StatelessWidget {
-  const TrackTile(this.track, {super.key, required this.onTap, this.onRemove, this.number});
+  const TrackTile(
+    this.track, {
+    super.key,
+    required this.onTap,
+    this.onRemove,
+    this.onAdd,
+    this.number,
+    this.note,
+  });
   final Track track;
   final VoidCallback onTap;
   final VoidCallback? onRemove;
+
+  /// Shows an add-to-queue button.
+  final VoidCallback? onAdd;
   final int? number;
+
+  /// An extra line, such as who added the song.
+  final String? note;
 
   @override
   Widget build(BuildContext context) {
@@ -370,11 +409,34 @@ class TrackTile extends StatelessWidget {
             color: now?.id == track.id ? scheme.primary : null,
           ),
         ),
-        subtitle: Text(track.artist, maxLines: 1, overflow: TextOverflow.ellipsis),
-        trailing: IconButton(
-          tooltip: 'More options',
-          icon: const Icon(Icons.more_horiz_rounded),
-          onPressed: () => trackMenu(context, track, onRemove: onRemove),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(track.artist, maxLines: 1, overflow: TextOverflow.ellipsis),
+            if (note != null)
+              Text(
+                note!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, color: scheme.primary),
+              ),
+          ],
+        ),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (onAdd != null)
+              IconButton(
+                tooltip: 'Add to queue',
+                icon: const Icon(Icons.add_circle_outline_rounded),
+                onPressed: onAdd,
+              ),
+            IconButton(
+              tooltip: 'More options',
+              icon: const Icon(Icons.more_horiz_rounded),
+              onPressed: () => trackMenu(context, track, onRemove: onRemove),
+            ),
+          ],
         ),
         onTap: onTap,
         onLongPress: () => trackMenu(context, track, onRemove: onRemove),
@@ -390,7 +452,12 @@ Future<T?> glassSheet<T>(BuildContext context, Widget child) => showModalBottomS
   backgroundColor: Colors.transparent,
   builder: (context) => SafeArea(
     child: Padding(
-      padding: EdgeInsets.fromLTRB(10, 60, 10, 10 + MediaQuery.viewInsetsOf(context).bottom),
+      padding: EdgeInsets.fromLTRB(
+        10,
+        MediaQuery.sizeOf(context).height < 500 ? 16 : 60,
+        10,
+        10 + MediaQuery.viewInsetsOf(context).bottom,
+      ),
       child: GlassBox(
         radius: 30,
         padding: const EdgeInsets.symmetric(vertical: 12),
@@ -460,7 +527,7 @@ void _pickPlaylist(BuildContext context, Track t) {
           ),
           for (final p in library.playlists)
             ListTile(
-              leading: Cover(p.tracks.firstOrNull?.art, size: 44, radius: 10),
+              leading: PlaylistCover(p, size: 44, radius: 10),
               title: Text(p.name),
               subtitle: Text('${p.tracks.length} songs'),
               onTap: () {

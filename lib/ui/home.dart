@@ -57,6 +57,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _reload() async {
     if (!mounted) return;
+    findCovers();
     setState(() {
       _home = plugins.home();
       _charts = plugins.charts();
@@ -146,7 +147,7 @@ class _HomeScreenState extends State<HomeScreen> {
       for (final p in all ? library.playlists : library.playlists.take(6))
         QuickTile(
           title: p.name,
-          art: p.tracks.where((t) => t.art != null).firstOrNull?.art,
+          cover: PlaylistCover(p, size: 58, radius: 0),
           onTap: () => openPlaylist(context, p),
         ),
     ];
@@ -345,7 +346,15 @@ class FilterPill extends StatelessWidget {
 }
 
 class QuickTile extends StatelessWidget {
-  const QuickTile({super.key, required this.title, required this.onTap, this.art, this.icon});
+  const QuickTile({
+    super.key,
+    required this.title,
+    required this.onTap,
+    this.art,
+    this.icon,
+    this.cover,
+  });
+  final Widget? cover;
   final String title;
   final String? art;
   final IconData? icon;
@@ -364,7 +373,7 @@ class QuickTile extends StatelessWidget {
         child: Row(
           children: [
             if (icon == null)
-              Cover(art, size: 58, radius: 0)
+              cover ?? Cover(art, size: 58, radius: 0)
             else
               ColoredBox(
                 color: scheme.primary.withValues(alpha: 0.25),

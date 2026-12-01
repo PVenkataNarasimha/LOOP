@@ -11,7 +11,9 @@ import 'models.dart';
 class Library extends ChangeNotifier {
   late final File _file;
   late final Directory musicDir;
-  List<Track> liked = [], recent = [], local = [];
+  List<Track> liked = [], recent = [], local = [], searched = [];
+  List<String> queries = [];
+  final _coverTried = <String>{};
   List<Playlist> playlists = [];
   Timer? _timer;
 
@@ -28,6 +30,8 @@ class Library extends ChangeNotifier {
           .toList();
       liked = read('liked');
       recent = read('recent');
+      searched = read('searched');
+      queries = (j['queries'] as List? ?? []).whereType<String>().toList();
       local = read('local');
       playlists = (j['playlists'] as List? ?? [])
           .map((p) => Playlist.fromJson((p as Map).cast<String, dynamic>()))
@@ -51,6 +55,8 @@ class Library extends ChangeNotifier {
       jsonEncode({
         'liked': out(liked),
         'recent': out(recent),
+        'searched': out(searched),
+        'queries': queries,
         'local': out(local),
         'playlists': playlists.map((p) => p.toJson()).toList(),
       }),
@@ -74,6 +80,48 @@ class Library extends ChangeNotifier {
     recent.insert(0, t);
     if (recent.length > 60) recent.removeLast();
     _changed();
+  }
+
+  // ---- Search history -------------------------------------------------------
+
+  void addSearched(Track t) {
+    searched.removeWhere((x) => x.id == t.id);
+    searched.insert(0, t);
+    if (searched.length > 30) searched.removeLast();
+    _changed();
+  }
+
+  void addQuery(String q) {
+    queries.removeWhere((x) => x.toLowerCase() == q.toLowerCase());
+    queries.insert(0, q);
+    if (queries.length > 15) queries.removeLast();
+    _changed();
+  }
+
+  void removeQuery(String q) {
+    queries.remove(q);
+    _changed();
+  }
+
+  void clearSearches() {
+    queries.clear();
+    searched.clear();
+    _changed();
+  }
+
+  // ---- Playlist covers ------------------------------------------------------
+
+  /// Finds a cover once for a playlist whose songs have none.
+  Future<void> findCover(Playlist p, Future<String?> Function(Track) lookUp) async {
+    if (p.art != null || p.covers.isNotEmpty || p.tracks.isEmpty || !_coverTried.add(p.id)) return;
+    for (final t in p.tracks.take(3).toList()) {
+      final art = await lookUp(t);
+      if (art != null) {
+        p.art = art;
+        _changed();
+        return;
+      }
+    }
   }
 
   void clearRecent() {

@@ -5,6 +5,7 @@ import 'glass.dart';
 import 'jam_page.dart';
 import 'plugins_page.dart';
 import 'screens.dart';
+import 'sleep.dart';
 
 void pushPage(BuildContext context, Widget page) =>
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
@@ -218,14 +219,11 @@ Future<bool> confirm(BuildContext context, String title, String text, String act
 class PlaybackPage extends StatelessWidget {
   const PlaybackPage({super.key});
 
-  static const _timers = {'Off': 0, '15 min': 15, '30 min': 30, '1 hour': 60, '2 hours': 120};
-
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([plugins, player.sleepAt]),
     builder: (context, _) {
       final sources = plugins.ofType('content-resolver');
-      final at = player.sleepAt.value;
       return SettingsPage(
         title: 'Playback',
         children: [
@@ -249,25 +247,12 @@ class PlaybackPage extends StatelessWidget {
           screenHeading('Sleep timer'),
           SettingsGroup(
             children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      at == null
-                          ? 'Music keeps playing'
-                          : 'Music pauses at ${TimeOfDay.fromDateTime(at).format(context)}',
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        for (final e in _timers.entries)
-                          ActionChip(label: Text(e.key), onPressed: () => player.sleepIn(e.value)),
-                      ],
-                    ),
-                  ],
+              SleepCountdown(
+                builder: (context, left) => ListTile(
+                  leading: const Icon(Icons.bedtime_rounded),
+                  title: Text(left == null ? 'Off' : 'Pauses in ${countdown(left)}'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => openSleep(context),
                 ),
               ),
             ],

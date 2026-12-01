@@ -12,6 +12,7 @@ import 'ui/nav_bar.dart';
 import 'ui/now_playing.dart';
 import 'ui/plugins_page.dart';
 import 'ui/screens.dart';
+import 'ui/search.dart';
 import 'ui/settings.dart';
 
 Future<void> main() async {
@@ -30,6 +31,7 @@ Future<void> main() async {
   );
   await player.setup();
   jam = Jam(player);
+  player.leaveLan = jam.leave;
   player.current.addListener(() => updateAccent(player.current.value?.art));
   String? startupError;
   try {
@@ -80,9 +82,20 @@ class _ShellState extends State<Shell> {
   final _content = GlobalKey();
   final _keys = List.generate(4, (_) => GlobalKey<NavigatorState>());
 
+  void _notice() {
+    if (mounted) toast(context, player.notice.value.$2);
+  }
+
+  @override
+  void dispose() {
+    player.notice.removeListener(_notice);
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
+    player.notice.addListener(_notice);
     if (widget.startupError != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => toast(context, widget.startupError!));
     }

@@ -13,6 +13,7 @@ import 'package:loop/ui/glass.dart';
 import 'package:loop/ui/home.dart';
 import 'package:loop/ui/nav_bar.dart';
 import 'package:loop/ui/now_playing.dart';
+import 'package:loop/ui/search.dart';
 import 'package:loop/ui/settings.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -76,6 +77,8 @@ void main() {
     ];
     plugins.installed[p.id] = p;
     library = Library()
+      ..queries = ['daft punk', 'sia']
+      ..searched = [const Track(id: 'p::s', title: 'Searched song', artist: 'Someone')]
       ..playlists = [
         Playlist('1', 'Road trip with a very long playlist name', []),
         Playlist('2', 'Focus', []),
@@ -160,6 +163,61 @@ void main() {
     await shot(t, 'player-portrait');
     await size(t, landscape);
     await shot(t, 'player-landscape');
+    for (final (name, sz) in [('portrait', portrait), ('landscape', landscape)]) {
+      await size(t, sz);
+      player.sleepFor(const Duration(minutes: 20));
+      await settle(t);
+      Future<void> tapButton(String label) async {
+        final b = find.widgetWithText(PanelButton, label);
+        await t.ensureVisible(b);
+        await settle(t);
+        await t.tap(b);
+        await settle(t);
+      }
+
+      player.sleepFor(Duration.zero);
+      await settle(t);
+      await tapButton('Sleep');
+      await shot(t, 'sleep-$name');
+      await t.tap(find.text('1 hour'));
+      await settle(t);
+      expect(player.sleepAt.value, isNotNull);
+      player.sleepFor(Duration.zero);
+      await settle(t);
+
+      jam
+        ..role = JamRole.host
+        ..code = 'ABCD-EFGH-JKMN'
+        ..members = ['Me (host)', 'Sam'];
+      player.tracks.value = [
+        library.recent[0],
+        library.recent[1].addedBy('Sam'),
+        library.recent[2].addedBy('Me'),
+      ];
+      await settle(t);
+      await tapButton('Queue');
+      expect(find.text('Added by Sam'), findsOneWidget);
+      await shot(t, 'queue-$name');
+      await t.tap(find.text('Add songs'));
+      await settle(t);
+      expect(find.byType(SearchScreen), findsWidgets);
+      await shot(t, 'add-$name');
+      await t.tap(find.byType(BackButton).last);
+      await settle(t);
+      Navigator.of(t.element(find.byType(QueueList))).pop();
+      await settle(t);
+      jam.role = JamRole.none;
+      await t.pump();
+      await tapButton('LAN');
+      await shot(t, 'lan-idle-$name');
+      jam.role = JamRole.host;
+      player.tracks.value = List.of(player.tracks.value);
+      await settle(t);
+      await shot(t, 'lan-$name');
+      jam.role = JamRole.none;
+      await t.tap(find.byType(BackButton).last);
+      await settle(t);
+    }
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 50));
   });

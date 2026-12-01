@@ -2,11 +2,14 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../core/jam.dart';
 import '../core/models.dart';
 import '../core/player.dart';
 import 'glass.dart';
 import 'jam_page.dart';
 import 'look.dart';
+import 'search.dart';
+import 'sleep.dart';
 
 /// Floating pill player shown above the navigation bar.
 class PillPlayer extends StatelessWidget {
@@ -240,7 +243,7 @@ class _NowPlayingState extends State<NowPlaying> {
             style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 13),
           ),
         ),
-        const JamButton(),
+
         IconButton(
           tooltip: 'More options',
           icon: const Icon(Icons.more_horiz_rounded),
@@ -334,19 +337,35 @@ class _NowPlayingState extends State<NowPlaying> {
               ),
               _seekBar(scheme),
               _controls(scheme),
-              Wrap(
-                alignment: WrapAlignment.spaceAround,
-                spacing: 24,
+              const SizedBox(height: 6),
+              Row(
                 children: [
-                  TextButton.icon(
-                    onPressed: () => setState(() => _lyrics = !_lyrics),
-                    icon: Icon(_lyrics ? Icons.album_rounded : Icons.lyrics_rounded),
-                    label: Text(_lyrics ? 'Cover' : 'Lyrics'),
+                  PanelButton(
+                    icon: _lyrics ? Icons.album_rounded : Icons.lyrics_rounded,
+                    label: _lyrics ? 'Cover' : 'Lyrics',
+                    onTap: () => setState(() => _lyrics = !_lyrics),
                   ),
-                  TextButton.icon(
-                    onPressed: () => showQueue(context),
-                    icon: const Icon(Icons.queue_music_rounded),
-                    label: const Text('Queue'),
+                  PanelButton(
+                    icon: Icons.queue_music_rounded,
+                    label: 'Queue',
+                    onTap: () => showQueue(context),
+                  ),
+                  SleepCountdown(
+                    builder: (context, left) => PanelButton(
+                      icon: Icons.bedtime_rounded,
+                      label: left == null ? 'Sleep' : countdown(left),
+                      active: left != null,
+                      onTap: () => openSleep(context),
+                    ),
+                  ),
+                  ListenableBuilder(
+                    listenable: jam,
+                    builder: (context, _) => PanelButton(
+                      icon: Icons.groups_rounded,
+                      label: jam.role == JamRole.none ? 'LAN' : 'LAN (${jam.members.length})',
+                      active: jam.role != JamRole.none,
+                      onTap: () => openJam(context),
+                    ),
                   ),
                 ],
               ),
@@ -432,28 +451,99 @@ class _NowPlayingState extends State<NowPlaying> {
 
 void showQueue(BuildContext context) => glassSheet<void>(
   context,
-  ValueListenableBuilder(
-    valueListenable: player.tracks,
-    builder: (context, list, _) => ValueListenableBuilder(
-      valueListenable: player.current,
-      builder: (context, _, _) => Column(
+  Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 12, 8),
+        child: Row(
+          children: [
+            const Expanded(
+              child: Text('Up next', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: () => openAddSongs(context),
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Add songs'),
+            ),
+          ],
+        ),
+      ),
+      const QueueList(),
+    ],
+  ),
+);
+
+/// The current song and what follows, with who added each one on LAN.
+class QueueList extends StatelessWidget {
+  const QueueList({super.key});
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([player.tracks, player.current, jam]),
+    builder: (context, _) {
+      final list = player.tracks.value;
+      final from = player.index < 0 ? 0 : player.index;
+      return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Padding(
-            padding: EdgeInsets.all(12),
-            child: Text('Up next', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-          ),
-          for (var i = player.index < 0 ? 0 : player.index; i < list.length; i++)
+          for (var i = from; i < list.length; i++)
             TrackTile(
               list[i],
+              note: switch (jam.addedBy(list[i])) {
+                final name? => 'Added by $name',
+                null => null,
+              },
               onTap: () => player.jumpTo(i),
               onRemove: i == player.index ? null : () => player.removeAt(i),
             ),
         ],
+      );
+    },
+  );
+}
+
+class PanelButton extends StatelessWidget {
+  const PanelButton({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.active = false,
+  });
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final color = active ? scheme.primary : scheme.onSurfaceVariant;
+    return Expanded(
+      child: Semantics(
+        button: true,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, color: color),
+                const SizedBox(height: 2),
+                FittedBox(
+                  child: Text(label, style: TextStyle(fontSize: 12, color: color)),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
-    ),
-  ),
-);
+    );
+  }
+}
 
 /// Cover in the chosen shape; "spinning" turns like a record while playing.
 class StageCover extends StatefulWidget {

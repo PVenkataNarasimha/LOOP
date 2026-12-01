@@ -15,6 +15,7 @@ class Track {
     this.album,
     this.art,
     this.durationMs,
+    this.by,
   });
 
   /// "pluginId::rawId", "local::path" or "match::..." (found when played).
@@ -22,6 +23,19 @@ class Track {
   final String title, artist;
   final String? album, art;
   final int? durationMs;
+
+  /// Who added it to a LAN queue. Not saved to the library.
+  final String? by;
+
+  Track addedBy(String? name) => Track(
+    id: id,
+    title: title,
+    artist: artist,
+    album: album,
+    art: art,
+    durationMs: durationMs,
+    by: name,
+  );
 
   String get source => id.split('::').first;
   bool get isLocal => source == 'local';
@@ -115,6 +129,33 @@ class Entry {
       (items as List? ?? []).map(fromPlugin).whereType<Entry>().toList();
 }
 
+/// A search hint; [kind] is null for plain text.
+class Suggestion {
+  const Suggestion(this.title, {this.subtitle = '', this.art, this.kind});
+  final String title, subtitle;
+  final String? art;
+  final EntryKind? kind;
+
+  static Suggestion? fromPlugin(dynamic s) {
+    if (s is! Map) return null;
+    final d = s['data'];
+    if (s['type'] == 'Query') return d is String && d.isNotEmpty ? Suggestion(d) : null;
+    if (d is! Map || '${d['title'] ?? ''}'.isEmpty) return null;
+    return Suggestion(
+      '${d['title']}',
+      subtitle: '${d['subtitle'] ?? ''}',
+      art: _art(d['thumbnail']),
+      kind: switch (d['kind']) {
+        'Track' => EntryKind.track,
+        'Album' => EntryKind.album,
+        'Artist' => EntryKind.artist,
+        'Playlist' => EntryKind.playlist,
+        _ => null,
+      },
+    );
+  }
+}
+
 class Section {
   const Section(this.title, this.items);
   final String title;
@@ -130,7 +171,17 @@ class Collection {
 }
 
 class Playlist {
-  Playlist(this.id, this.name, this.tracks);
+  Playlist(this.id, this.name, this.tracks, [this.art]);
+
+  /// Its own cover; without one, covers of its songs are shown.
+  String? art;
+
+  /// Up to four different covers from its songs.
+  List<String> get covers => {
+    for (final t in tracks)
+      if (t.art case final a? when a.isNotEmpty) a,
+  }.take(4).toList();
+
   final String id;
   String name;
   final List<Track> tracks;
@@ -139,8 +190,14 @@ class Playlist {
     j['id'] as String,
     j['name'] as String,
     (j['tracks'] as List).map((t) => Track.fromJson((t as Map).cast<String, dynamic>())).toList(),
+    j['art'] as String?,
   );
-  Json toJson() => {'id': id, 'name': name, 'tracks': tracks.map((t) => t.toJson()).toList()};
+  Json toJson() => {
+    'id': id,
+    'name': name,
+    'art': art,
+    'tracks': tracks.map((t) => t.toJson()).toList(),
+  };
 }
 
 class LyricWord {

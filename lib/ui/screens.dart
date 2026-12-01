@@ -181,7 +181,14 @@ class _CollectionPageState extends State<CollectionPage> {
                     action: () => setState(() => _future = widget.load()),
                   )
                 else ...[
-                  PlayRow(s.data!.tracks),
+                  PlayRow(
+                    s.data!.tracks,
+                    extra: SaveButton(
+                      title: widget.title,
+                      art: s.data!.art ?? widget.art,
+                      tracks: s.data!.tracks,
+                    ),
+                  ),
                   for (final (i, t) in s.data!.tracks.indexed)
                     TrackTile(
                       t,
@@ -206,9 +213,37 @@ class _CollectionPageState extends State<CollectionPage> {
   );
 }
 
-class PlayRow extends StatelessWidget {
-  const PlayRow(this.tracks, {super.key});
+/// Saves an album, chart or online playlist to the library.
+class SaveButton extends StatelessWidget {
+  const SaveButton({super.key, required this.title, required this.art, required this.tracks});
+  final String title;
+  final String? art;
   final List<Track> tracks;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: library,
+    builder: (context, _) {
+      final id = 'saved:${tracks.firstOrNull?.source}:$title';
+      final saved = library.playlists.any((p) => p.id == id);
+      return OutlinedButton.icon(
+        onPressed: saved || tracks.isEmpty
+            ? null
+            : () {
+                library.add(Playlist(id, title, List.of(tracks), art));
+                toast(context, 'Saved to Library');
+              },
+        icon: Icon(saved ? Icons.check_rounded : Icons.library_add_rounded),
+        label: Text(saved ? 'Saved' : 'Save'),
+      );
+    },
+  );
+}
+
+class PlayRow extends StatelessWidget {
+  const PlayRow(this.tracks, {super.key, this.extra});
+  final List<Track> tracks;
+  final Widget? extra;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -227,159 +262,10 @@ class PlayRow extends StatelessWidget {
           icon: const Icon(Icons.shuffle_rounded),
           label: const Text('Shuffle'),
         ),
+        ?extra,
       ],
     ),
   );
-}
-
-// ---- Search -----------------------------------------------------------------------
-
-class SearchScreen extends StatefulWidget {
-  const SearchScreen({super.key});
-  @override
-  State<SearchScreen> createState() => _SearchScreenState();
-}
-
-class _SearchScreenState extends State<SearchScreen> {
-  final _text = TextEditingController();
-  Timer? _debounce;
-  String _filter = 'Track';
-  List<String> _suggestions = [];
-  Future<List<Entry>>? _results;
-
-  @override
-  void dispose() {
-    _debounce?.cancel();
-    _text.dispose();
-    super.dispose();
-  }
-
-  void _typed(String q) {
-    _debounce?.cancel();
-    setState(() => _results = null);
-    if (q.trim().length < 2) {
-      setState(() => _suggestions = []);
-      return;
-    }
-    _debounce = Timer(const Duration(milliseconds: 350), () async {
-      final s = await plugins.suggest(q.trim());
-      if (mounted && _text.text == q && _results == null) setState(() => _suggestions = s);
-    });
-  }
-
-  void _search([String? q]) {
-    _debounce?.cancel();
-    if (q != null) _text.text = q;
-    final query = _text.text.trim();
-    if (query.isEmpty) return;
-    FocusScope.of(context).unfocus();
-    setState(() {
-      _suggestions = [];
-      _results = plugins.search(query, _filter);
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: [
-        screenTitle('Search'),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: GlassBox(
-            radius: 28,
-            child: Material(
-              type: MaterialType.transparency,
-              child: TextField(
-                controller: _text,
-                onChanged: _typed,
-                onSubmitted: (_) => _search(),
-                textInputAction: TextInputAction.search,
-                decoration: const InputDecoration(
-                  hintText: 'Songs, albums, artists',
-                  prefixIcon: Icon(Icons.search_rounded),
-                  border: InputBorder.none,
-                  contentPadding: EdgeInsets.symmetric(vertical: 16),
-                ),
-              ),
-            ),
-          ),
-        ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-          child: Row(
-            children: [
-              for (final f in ['Track', 'Album', 'Artist', 'Playlist'])
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    label: Text(f == 'Track' ? 'Songs' : '${f}s'),
-                    selected: _filter == f,
-                    onSelected: (_) {
-                      setState(() => _filter = f);
-                      if (_results != null) _search();
-                    },
-                  ),
-                ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: _results == null
-              ? ListView(
-                  padding: const EdgeInsets.only(bottom: bottomSpace),
-                  children: [
-                    for (final s in _suggestions)
-                      ListTile(
-                        leading: const Icon(Icons.north_west_rounded, size: 20),
-                        title: Text(s),
-                        onTap: () => _search(s),
-                      ),
-                  ],
-                )
-              : FutureBuilder(
-                  future: _results,
-                  builder: (context, s) {
-                    if (s.connectionState != ConnectionState.done) {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-                    if (s.hasError) return Message('Search failed.\n${s.error}', action: _search);
-                    final list = s.data!;
-                    if (list.isEmpty) {
-                      return Message(
-                        plugins.preferredSource == null
-                            ? 'Install a music source in Plugins to search.'
-                            : 'Nothing found.',
-                      );
-                    }
-                    return ListView.builder(
-                      padding: const EdgeInsets.only(bottom: bottomSpace),
-                      itemCount: list.length,
-                      itemBuilder: (context, i) {
-                        final e = list[i];
-                        if (e.track != null) {
-                          return TrackTile(e.track!, onTap: () => player.playWithRadio(e.track!));
-                        }
-                        return ListTile(
-                          leading: Cover(
-                            e.art,
-                            size: 50,
-                            radius: 10,
-                            round: e.kind == EntryKind.artist,
-                          ),
-                          title: Text(e.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                          subtitle: Text(e.subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
-                          onTap: () => openEntry(context, e),
-                        );
-                      },
-                    );
-                  },
-                ),
-        ),
-      ],
-    );
-  }
 }
 
 // ---- Library ----------------------------------------------------------------------
@@ -393,6 +279,12 @@ class LibraryScreen extends StatefulWidget {
 class _LibraryScreenState extends State<LibraryScreen> {
   bool _importing = false;
 
+  @override
+  void initState() {
+    super.initState();
+    findCovers();
+  }
+
   Future<void> _import() async {
     final url = await askText(context, 'Import playlist', 'Paste a playlist or album link');
     if (url == null || !mounted) return;
@@ -400,6 +292,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     try {
       final p = await plugins.importFrom(url);
       library.add(p);
+      findCovers();
       if (mounted) toast(context, 'Imported ${p.tracks.length} songs');
     } catch (e) {
       if (mounted) toast(context, 'Import failed: $e');
@@ -494,7 +387,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             const Message('Create a playlist, or import one from a link.'),
           for (final p in library.playlists)
             ListTile(
-              leading: Cover(p.tracks.firstOrNull?.art, size: 54, radius: 12),
+              leading: PlaylistCover(p, size: 54, radius: 12),
               title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w700)),
               subtitle: Text('${p.tracks.length} songs'),
               onTap: () => openPlaylist(context, p),
@@ -503,6 +396,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
       );
     },
   );
+}
+
+/// Looks up covers for playlists that have none.
+Future<void> findCovers() async {
+  if (plugins.preferredSource == null) return;
+  for (final p in List.of(library.playlists)) {
+    await library.findCover(p, plugins.artFor);
+  }
 }
 
 void _openList(
@@ -593,6 +494,12 @@ class _LocalList extends StatelessWidget {
                             ),
                         ],
                       ),
+                      if (playlist != null)
+                        PlaylistCover(
+                          playlist!,
+                          size: MediaQuery.sizeOf(context).height < 500 ? 120 : 200,
+                          radius: 26,
+                        ),
                       if (list.isEmpty) const Message('Nothing here yet.') else PlayRow(list),
                     ],
                   );

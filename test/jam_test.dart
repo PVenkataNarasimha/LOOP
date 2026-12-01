@@ -43,6 +43,9 @@ class FakePlayer extends ChangeNotifier implements JamPlayer {
   set remote(void Function(String, Json)? send) => sender = send;
   @override
   void mute(bool value) => isMuted = value;
+  String? hostName;
+  @override
+  set localName(String? name) => hostName = name;
 }
 
 const a = Track(id: 'p::1', title: 'One', artist: 'A');
@@ -105,9 +108,17 @@ void main() {
     expect(gp.jamQueue.any((t) => t.isLocal), isFalse);
     await until(() => host.members.length == 2);
 
-    gp.sender!('add', {'track': const Track(id: 'p::9', title: 'Nine').toJson()});
+    // A guest cannot pretend to be someone else.
+    gp.sender!('add', {
+      'track': {...const Track(id: 'p::9', title: 'Nine').toJson(), 'by': 'Host'},
+    });
     await until(() => gp.jamQueue.any((t) => t.id == 'p::9'));
 
+    expect(gp.jamQueue.firstWhere((t) => t.id == 'p::9').by, 'Guest');
+    expect(hp.jamQueue.firstWhere((t) => t.id == 'p::9').by, 'Guest');
+    expect(gp.jamQueue.first.by, 'Host');
+    expect(host.addedBy(hp.jamQueue.first), 'Host');
+    expect(hp.hostName, 'Host');
     gp.sender!('pause', {});
     await until(() => hp.ops.contains('pause'));
     host.setGuestsControl(false);

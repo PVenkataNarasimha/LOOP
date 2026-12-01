@@ -3,8 +3,8 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
-import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -80,22 +80,57 @@ class Updater extends ChangeNotifier {
     }
   }
 
+  static const _channel = MethodChannel('loop/updater');
+
   Future<void> install() async {
     final u = available;
     if (u == null || progress != null) return;
     error = null;
     progress = 0;
     notifyListeners();
+    try {
+      if (!u.digest.startsWith('sha256:')) throw const FormatException('Release has no checksum');
+      final dir = Directory('${(await getTemporaryDirectory()).path}/updates');
+      await dir.create(recursive: true);
+      final file = File('${dir.path}/loop-update.apk');
+      // A download that is already complete is used again.
+      if (await _digest(file) != u.digest) {
+        await _download(u, file);
+        if (await _digest(file) != u.digest) {
+          await file.delete();
+          throw const FormatException('The download was damaged; please try again');
+        }
+      }
+      final result = await _channel.invokeMethod<String>('install', {'name': 'loop-update.apk'});
+      if (result == 'permission') {
+        error = 'Allow LOOP to install updates, then come back and tap Update now again.';
+      }
+    } on PlatformException catch (e) {
+      error = e.message ?? 'Android could not open the update';
+    } on FormatException catch (e) {
+      error = e.message;
+    } catch (e) {
+      error = 'Update failed: $e';
+    } finally {
+      progress = null;
+      notifyListeners();
+    }
+  }
+
+  static Future<String?> _digest(File f) async =>
+      await f.exists() ? 'sha256:${await sha256.bind(f.openRead()).first}' : null;
+
+  Future<void> _download(AppUpdate u, File file) async {
     final client = http.Client();
     try {
-      if (!u.digest.startsWith('sha256:')) throw Exception('Release has no checksum');
-      final r = await client.send(http.Request('GET', Uri.parse(u.url)));
-      if (r.statusCode != 200) throw Exception('Download failed (${r.statusCode})');
-      final file = File('${(await getTemporaryDirectory()).path}/loop-update.apk');
+      final r = await client
+          .send(http.Request('GET', Uri.parse(u.url)))
+          .timeout(const Duration(seconds: 20));
+      if (r.statusCode != 200) throw FormatException('Download failed (${r.statusCode})');
       final out = file.openWrite();
       var got = 0;
       try {
-        await for (final chunk in r.stream) {
+        await for (final chunk in r.stream.timeout(const Duration(seconds: 30))) {
           out.add(chunk);
           got += chunk.length;
           progress = u.size > 0 ? (got / u.size).clamp(0, 1).toDouble() : 0;
@@ -104,19 +139,8 @@ class Updater extends ChangeNotifier {
       } finally {
         await out.close();
       }
-      final digest = 'sha256:${await sha256.bind(file.openRead()).first}';
-      if (digest != u.digest) {
-        await file.delete();
-        throw Exception('The download was damaged; please try again');
-      }
-      final res = await OpenFilex.open(file.path, type: 'application/vnd.android.package-archive');
-      if (res.type != ResultType.done) throw Exception(res.message);
-    } catch (e) {
-      error = '$e'.replaceFirst('Exception: ', '');
     } finally {
       client.close();
-      progress = null;
-      notifyListeners();
     }
   }
 }

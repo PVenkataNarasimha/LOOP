@@ -1,7 +1,7 @@
 name: loop
 description: "LOOP, an open source music player with plugins."
 publish_to: 'none'
-version: 0.1.5+6
+version: 0.1.6+7
 
 environment:
   sdk: ^3.14.0
@@ -18,7 +18,6 @@ dependencies:
   http: ^1.6.0
   just_audio: ^0.10.6
   material_ui: ^1.1.0
-  open_filex: ^5.0.0
   package_info_plus: ^10.2.2
   path_provider: ^2.1.6
   shared_preferences: ^2.5.6

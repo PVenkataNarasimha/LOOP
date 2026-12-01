@@ -2,6 +2,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'core/jam.dart';
 import 'core/library.dart';
 import 'core/player.dart';
 import 'core/plugins.dart';
@@ -25,6 +26,7 @@ Future<void> main() async {
     ),
   );
   await player.setup();
+  jam = Jam(player);
   player.current.addListener(() => updateAccent(player.current.value?.art));
   String? startupError;
   try {
@@ -40,18 +42,27 @@ class LoopApp extends StatelessWidget {
   const LoopApp({super.key, this.startupError});
   final String? startupError;
 
+  Color get _seed => look.accent == null ? accentSeed.value : Color(look.accent!);
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: Listenable.merge([look, accentSeed]),
-        builder: (context, _) => MaterialApp(
-          title: 'LOOP',
-          debugShowCheckedModeBanner: false,
-          themeMode: look.mode,
-          theme: loopTheme(Brightness.light, accentSeed.value),
-          darkTheme: loopTheme(Brightness.dark, accentSeed.value),
-          home: Shell(startupError: startupError),
-        ),
-      );
+    listenable: Listenable.merge([look, accentSeed]),
+    builder: (context, _) => MaterialApp(
+      title: 'LOOP',
+      debugShowCheckedModeBanner: false,
+      themeMode: look.mode,
+      theme: loopTheme(Brightness.light, _seed),
+      darkTheme: loopTheme(Brightness.dark, _seed),
+      builder: (context, child) {
+        final mq = MediaQuery.of(context);
+        return MediaQuery(
+          data: mq.copyWith(textScaler: TextScaler.linear(mq.textScaler.scale(1) * look.n('text'))),
+          child: child!,
+        );
+      },
+      home: Shell(startupError: startupError),
+    ),
+  );
 }
 
 class Shell extends StatefulWidget {
@@ -62,15 +73,15 @@ class Shell extends StatefulWidget {
 }
 
 class _ShellState extends State<Shell> {
-  int _tab = 0;
+  int _tab = look.n('start').round().clamp(0, 3);
+  final _content = GlobalKey();
   final _keys = List.generate(4, (_) => GlobalKey<NavigatorState>());
 
   @override
   void initState() {
     super.initState();
     if (widget.startupError != null) {
-      WidgetsBinding.instance
-          .addPostFrameCallback((_) => toast(context, widget.startupError!));
+      WidgetsBinding.instance.addPostFrameCallback((_) => toast(context, widget.startupError!));
     }
   }
 
@@ -86,76 +97,143 @@ class _ShellState extends State<Shell> {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
+    final size = MediaQuery.sizeOf(context);
+    final wide = size.width > size.height;
     final pages = <Widget>[
       HomeScreen(openPlugins: () => setState(() => _tab = 3)),
       const SearchScreen(),
       const LibraryScreen(),
       const SettingsScreen(),
     ];
+    // The key keeps every tab's place when the phone is rotated.
+    final content = KeyedSubtree(
+      key: _content,
+      child: IndexedStack(
+        index: _tab,
+        children: [
+          for (final (i, page) in pages.indexed)
+            HeroControllerScope.none(
+              child: Navigator(
+                key: _keys[i],
+                onGenerateRoute: (_) => MaterialPageRoute<void>(
+                  builder: (_) => Material(
+                    type: MaterialType.transparency,
+                    child: SafeArea(bottom: false, child: page),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (popped, _) {
         if (!popped) _back();
       },
       child: AnnotatedRegion(
-        value: (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
-            .copyWith(systemNavigationBarColor: Colors.transparent),
+        value: (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(
+          systemNavigationBarColor: Colors.transparent,
+        ),
         child: Scaffold(
           extendBody: true,
           resizeToAvoidBottomInset: false,
-          body: Stack(children: [
-            const Positioned.fill(child: ArtBackdrop(strength: 0.66)),
-            IndexedStack(index: _tab, children: [
-              for (final (i, page) in pages.indexed)
-                HeroControllerScope.none(
-                  child: Navigator(
-                    key: _keys[i],
-                    onGenerateRoute: (_) => MaterialPageRoute<void>(
-                      builder: (_) => Material(
-                        type: MaterialType.transparency,
-                        child: SafeArea(bottom: false, child: page),
-                      ),
-                    ),
-                  ),
-                ),
-            ]),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: DecoratedBox(
-                // Fades the list out so text does not show below the bar.
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Theme.of(context).colorScheme.surface.withValues(alpha: 0),
-                      Theme.of(context).colorScheme.surface.withValues(alpha: 0.92),
-                    ],
-                  ),
-                ),
-                child: SafeArea(
-                  top: false,
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    const PillPlayer(),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
-                      child: LoopNavBar(
-                        index: _tab,
-                        onTap: (i) {
-                          if (i == _tab) _keys[i].currentState?.popUntil((r) => r.isFirst);
-                          setState(() => _tab = i);
-                        },
-                      ),
-                    ),
-                  ]),
-                ),
-              ),
+          body: ListenableBuilder(
+            listenable: look,
+            builder: (context, _) => Stack(
+              children: [
+                const Positioned.fill(child: ArtBackdrop()),
+                Positioned.fill(child: wide ? _landscape(content) : _portrait(content)),
+              ],
             ),
-          ]),
+          ),
         ),
       ),
     );
   }
+
+  void _select(int i) {
+    if (i == _tab) _keys[i].currentState?.popUntil((r) => r.isFirst);
+    setState(() => _tab = i);
+  }
+
+  Widget _portrait(Widget content) {
+    final surface = Theme.of(context).colorScheme.surface;
+    return Stack(
+      children: [
+        Positioned.fill(child: content),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: !look.on('fade')
+                  ? null
+                  : LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [surface.withValues(alpha: 0), surface.withValues(alpha: 0.92)],
+                    ),
+            ),
+            child: SafeArea(
+              top: false,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const PillPlayer(),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                    child: LoopNavBar(index: _tab, onTap: _select),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _landscape(Widget content) => Row(
+    children: [
+      SafeArea(
+        right: false,
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: SizedBox(
+            width: LoopNavRail.width,
+            height: double.infinity,
+            child: LoopNavRail(index: _tab, onTap: _select),
+          ),
+        ),
+      ),
+      Expanded(
+        child: MediaQuery.removePadding(
+          context: context,
+          removeLeft: true,
+          child: Stack(
+            children: [
+              Positioned.fill(child: content),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: SafeArea(
+                  top: false,
+                  child: Center(
+                    heightFactor: 1,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 620),
+                      child: const PillPlayer(),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ],
+  );
 }

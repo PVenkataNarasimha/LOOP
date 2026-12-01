@@ -47,8 +47,10 @@ class Updater extends ChangeNotifier {
     error = null;
     try {
       final r = await http
-          .get(Uri.parse('https://api.github.com/repos/$updateRepo/releases/latest'),
-              headers: {'Accept': 'application/vnd.github+json'})
+          .get(
+            Uri.parse('https://api.github.com/repos/$updateRepo/releases/latest'),
+            headers: {'Accept': 'application/vnd.github+json'},
+          )
           .timeout(const Duration(seconds: 15));
       if (r.statusCode == 404) return; // Nothing released yet.
       if (r.statusCode != 200) throw Exception('GitHub returned ${r.statusCode}');
@@ -59,8 +61,13 @@ class Updater extends ChangeNotifier {
           .firstOrNull;
       final tag = j['tag_name'] as String;
       if (apk != null && isNewer(tag, version)) {
-        available = AppUpdate(tag, '${j['body'] ?? ''}', apk['browser_download_url'] as String,
-            '${apk['digest'] ?? ''}', apk['size'] as int);
+        available = AppUpdate(
+          tag,
+          '${j['body'] ?? ''}',
+          apk['browser_download_url'] as String,
+          '${apk['digest'] ?? ''}',
+          apk['size'] as int,
+        );
       }
     } catch (e) {
       error = 'Could not check for updates';
@@ -97,8 +104,7 @@ class Updater extends ChangeNotifier {
         await file.delete();
         throw Exception('The download was damaged; please try again');
       }
-      final res =
-          await OpenFilex.open(file.path, type: 'application/vnd.android.package-archive');
+      final res = await OpenFilex.open(file.path, type: 'application/vnd.android.package-archive');
       if (res.type != ResultType.done) throw Exception(res.message);
     } catch (e) {
       error = '$e'.replaceFirst('Exception: ', '');

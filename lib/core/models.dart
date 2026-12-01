@@ -1,7 +1,6 @@
 typedef Json = Map<String, dynamic>;
 
-String? _art(dynamic a) =>
-    a is Map ? (a['url_high'] ?? a['url'] ?? a['url_low']) as String? : null;
+String? _art(dynamic a) => a is Map ? (a['url_high'] ?? a['url'] ?? a['url_low']) as String? : null;
 
 String artistNames(dynamic list) => (list as List? ?? [])
     .map((a) => a is Map ? '${a['name'] ?? ''}' : '$a')
@@ -28,48 +27,47 @@ class Track {
   bool get isLocal => source == 'local';
 
   factory Track.fromPlugin(Json j) => Track(
-        id: j['id'] as String,
-        title: '${j['title'] ?? ''}',
-        artist: artistNames(j['artists']),
-        album: (j['album'] as Map?)?['title'] as String?,
-        art: _art(j['thumbnail']),
-        durationMs: j['duration_ms'] as int?,
-      );
+    id: j['id'] as String,
+    title: '${j['title'] ?? ''}',
+    artist: artistNames(j['artists']),
+    album: (j['album'] as Map?)?['title'] as String?,
+    art: _art(j['thumbnail']),
+    durationMs: j['duration_ms'] as int?,
+  );
 
   factory Track.fromImport(Json j) => Track(
-        id: 'match::${artistNames(j['artists'])}|${j['title']}',
-        title: '${j['title'] ?? ''}',
-        artist: artistNames(j['artists']),
-        album: j['album_title'] as String?,
-        art: j['thumbnail_url'] as String?,
-        durationMs: j['duration_ms'] as int?,
-      );
+    id: 'match::${artistNames(j['artists'])}|${j['title']}',
+    title: '${j['title'] ?? ''}',
+    artist: artistNames(j['artists']),
+    album: j['album_title'] as String?,
+    art: j['thumbnail_url'] as String?,
+    durationMs: j['duration_ms'] as int?,
+  );
 
   factory Track.fromJson(Json j) => Track(
-        id: j['id'] as String,
-        title: j['title'] as String,
-        artist: j['artist'] as String? ?? '',
-        album: j['album'] as String?,
-        art: j['art'] as String?,
-        durationMs: j['durationMs'] as int?,
-      );
+    id: j['id'] as String,
+    title: j['title'] as String,
+    artist: j['artist'] as String? ?? '',
+    album: j['album'] as String?,
+    art: j['art'] as String?,
+    durationMs: j['durationMs'] as int?,
+  );
 
   Json toJson() => {
-        'id': id,
-        'title': title,
-        'artist': artist,
-        'album': album,
-        'art': art,
-        'durationMs': durationMs,
-      };
+    'id': id,
+    'title': title,
+    'artist': artist,
+    'album': album,
+    'art': art,
+    'durationMs': durationMs,
+  };
 }
 
 enum EntryKind { track, album, artist, playlist }
 
 /// Anything that can appear in a list: a track, album, artist or playlist.
 class Entry {
-  const Entry(this.kind, this.id, this.title, this.subtitle, this.art,
-      [this.track]);
+  const Entry(this.kind, this.id, this.title, this.subtitle, this.art, [this.track]);
   final EntryKind kind;
   final String id, title, subtitle;
   final String? art;
@@ -86,14 +84,29 @@ class Entry {
         return Entry(EntryKind.track, id, t.title, t.artist, t.art, t);
       case 'Album':
         final artists = artistNames(d['artists']);
-        return Entry(EntryKind.album, id, '${d['title']}',
-            artists.isEmpty ? '${d['subtitle'] ?? 'Album'}' : artists, _art(d['thumbnail']));
+        return Entry(
+          EntryKind.album,
+          id,
+          '${d['title']}',
+          artists.isEmpty ? '${d['subtitle'] ?? 'Album'}' : artists,
+          _art(d['thumbnail']),
+        );
       case 'Artist':
-        return Entry(EntryKind.artist, id, '${d['name']}',
-            '${d['subtitle'] ?? 'Artist'}', _art(d['thumbnail']));
+        return Entry(
+          EntryKind.artist,
+          id,
+          '${d['name']}',
+          '${d['subtitle'] ?? 'Artist'}',
+          _art(d['thumbnail']),
+        );
       case 'Playlist':
-        return Entry(EntryKind.playlist, id, '${d['title']}',
-            '${d['owner'] ?? 'Playlist'}', _art(d['thumbnail']));
+        return Entry(
+          EntryKind.playlist,
+          id,
+          '${d['title']}',
+          '${d['owner'] ?? 'Playlist'}',
+          _art(d['thumbnail']),
+        );
     }
     return null;
   }
@@ -109,8 +122,7 @@ class Section {
 }
 
 class Collection {
-  const Collection(this.title, this.subtitle, this.art, this.tracks,
-      [this.albums = const []]);
+  const Collection(this.title, this.subtitle, this.art, this.tracks, [this.albums = const []]);
   final String title, subtitle;
   final String? art;
   final List<Track> tracks;
@@ -124,14 +136,11 @@ class Playlist {
   final List<Track> tracks;
 
   factory Playlist.fromJson(Json j) => Playlist(
-        j['id'] as String,
-        j['name'] as String,
-        (j['tracks'] as List)
-            .map((t) => Track.fromJson((t as Map).cast<String, dynamic>()))
-            .toList(),
-      );
-  Json toJson() =>
-      {'id': id, 'name': name, 'tracks': tracks.map((t) => t.toJson()).toList()};
+    j['id'] as String,
+    j['name'] as String,
+    (j['tracks'] as List).map((t) => Track.fromJson((t as Map).cast<String, dynamic>())).toList(),
+  );
+  Json toJson() => {'id': id, 'name': name, 'tracks': tracks.map((t) => t.toJson()).toList()};
 }
 
 class LyricWord {
@@ -161,10 +170,12 @@ class SongLyrics {
       final tokens = (l['tokens'] as List? ?? []).cast<Map>();
       // Offsets may be absolute or relative to the line.
       final relative = tokens.isNotEmpty && (tokens.first['offset_ms'] as int) < start;
-      lines.add(LyricLine(start, '${l['content']}', [
-        for (final t in tokens)
-          LyricWord((t['offset_ms'] as int) + (relative ? start : 0), '${t['text']}'),
-      ]));
+      lines.add(
+        LyricLine(start, '${l['content']}', [
+          for (final t in tokens)
+            LyricWord((t['offset_ms'] as int) + (relative ? start : 0), '${t['text']}'),
+        ]),
+      );
     }
     final lrc = j['lrc'] as String?;
     return SongLyrics(
@@ -186,8 +197,9 @@ List<LyricLine> parseLrc(String text) {
     final content = row.replaceAll(_stamp, '').trim();
     for (final m in stamps) {
       final frac = (m[3] ?? '0').padRight(3, '0');
-      out.add(LyricLine(
-          int.parse(m[1]!) * 60000 + int.parse(m[2]!) * 1000 + int.parse(frac), content));
+      out.add(
+        LyricLine(int.parse(m[1]!) * 60000 + int.parse(m[2]!) * 1000 + int.parse(frac), content),
+      );
     }
   }
   out.sort((a, b) => a.startMs.compareTo(b.startMs));

@@ -1,0 +1,158 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+enum Glass { frosted, clear, solid }
+
+enum Backdrop { moving, still, plain }
+
+enum CoverShape { rounded, square, circle, spinning }
+
+enum NavLabels { always, selected, never }
+
+enum BarWidth { floating, wide }
+
+enum LoopFont { standard, serif, mono, condensed }
+
+enum LyricsAlign { left, center }
+
+/// Every visual setting, saved as soon as it changes.
+class Look extends ChangeNotifier {
+  SharedPreferences? _prefs;
+
+  ThemeMode mode = ThemeMode.dark;
+  Glass glass = Glass.frosted;
+  Backdrop backdrop = Backdrop.moving;
+  CoverShape cover = CoverShape.rounded;
+  NavLabels labels = NavLabels.always;
+  BarWidth bar = BarWidth.floating;
+  LoopFont font = LoopFont.standard;
+  LyricsAlign lyricsAlign = LyricsAlign.left;
+
+  /// Null follows the cover art.
+  int? accent;
+  final Map<String, double> _numbers = Map.of(defaults);
+  final Map<String, bool> _flags = Map.of(flagDefaults);
+
+  static const defaults = {
+    'blur': 1.0,
+    'tint': 0.0,
+    'corner': 1.0,
+    'text': 1.0,
+    'card': 150.0,
+    'dim': 0.66,
+    'motion': 1.0,
+    'lyrics': 28.0,
+    'navHeight': 64.0,
+    'cover': 1.0,
+    'start': 0.0,
+  };
+  static const flagDefaults = {
+    'black': false,
+    'recent': true,
+    'sections': true,
+    'charts': true,
+    'title': true,
+    'progress': true,
+    'next': true,
+    'fade': false,
+    'dimLyrics': true,
+  };
+
+  double n(String key) => _numbers[key]!;
+  bool on(String key) => _flags[key]!;
+  String? get fontFamily => switch (font) {
+    LoopFont.standard => null,
+    LoopFont.serif => 'serif',
+    LoopFont.mono => 'monospace',
+    LoopFont.condensed => 'sans-serif-condensed',
+  };
+
+  Future<void> init() async {
+    final p = _prefs = await SharedPreferences.getInstance();
+    T read<T extends Enum>(String key, List<T> values, T fallback) =>
+        values.where((v) => v.name == p.getString(key)).firstOrNull ?? fallback;
+    mode = read('mode', ThemeMode.values, mode);
+    glass = read('glass', Glass.values, glass);
+    backdrop = read('backdrop', Backdrop.values, backdrop);
+    cover = read('look.cover', CoverShape.values, cover);
+    labels = read('look.labels', NavLabels.values, labels);
+    bar = read('look.bar', BarWidth.values, bar);
+    font = read('look.font', LoopFont.values, font);
+    lyricsAlign = read('look.lyricsAlign', LyricsAlign.values, lyricsAlign);
+    accent = p.getInt('look.accent');
+    for (final k in defaults.keys) {
+      _numbers[k] = p.getDouble('look.n.$k') ?? defaults[k]!;
+    }
+    for (final k in flagDefaults.keys) {
+      _flags[k] = p.getBool('look.f.$k') ?? flagDefaults[k]!;
+    }
+  }
+
+  void number(String key, double v) {
+    _numbers[key] = v;
+    _prefs?.setDouble('look.n.$key', v);
+    notifyListeners();
+  }
+
+  void flag(String key, bool v) {
+    _flags[key] = v;
+    _prefs?.setBool('look.f.$key', v);
+    notifyListeners();
+  }
+
+  void setAccent(int? v) {
+    accent = v;
+    v == null ? _prefs?.remove('look.accent') : _prefs?.setInt('look.accent', v);
+    notifyListeners();
+  }
+
+  /// Changes one or more choices.
+  void set({
+    ThemeMode? mode,
+    Glass? glass,
+    Backdrop? backdrop,
+    CoverShape? cover,
+    NavLabels? labels,
+    BarWidth? bar,
+    LoopFont? font,
+    LyricsAlign? lyricsAlign,
+  }) {
+    this.mode = mode ?? this.mode;
+    this.glass = glass ?? this.glass;
+    this.backdrop = backdrop ?? this.backdrop;
+    this.cover = cover ?? this.cover;
+    this.labels = labels ?? this.labels;
+    this.bar = bar ?? this.bar;
+    this.font = font ?? this.font;
+    this.lyricsAlign = lyricsAlign ?? this.lyricsAlign;
+    _prefs?.setString('mode', this.mode.name);
+    _prefs?.setString('glass', this.glass.name);
+    _prefs?.setString('backdrop', this.backdrop.name);
+    _prefs?.setString('look.cover', this.cover.name);
+    _prefs?.setString('look.labels', this.labels.name);
+    _prefs?.setString('look.bar', this.bar.name);
+    _prefs?.setString('look.font', this.font.name);
+    _prefs?.setString('look.lyricsAlign', this.lyricsAlign.name);
+    notifyListeners();
+  }
+
+  void reset() {
+    for (final e in defaults.entries) {
+      number(e.key, e.value);
+    }
+    for (final e in flagDefaults.entries) {
+      flag(e.key, e.value);
+    }
+    setAccent(null);
+    set(
+      mode: ThemeMode.dark,
+      glass: Glass.frosted,
+      backdrop: Backdrop.moving,
+      cover: CoverShape.rounded,
+      labels: NavLabels.always,
+      bar: BarWidth.floating,
+      font: LoopFont.standard,
+      lyricsAlign: LyricsAlign.left,
+    );
+  }
+}

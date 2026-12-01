@@ -51,21 +51,21 @@ Future<dynamic> _native(Json op) async {
 
 class PluginInfo {
   PluginInfo(Json j)
-      : id = j['id'] as String,
-        name = j['name'] as String,
-        type = j['type'] as String,
-        version = '${j['version']}',
-        description = '${j['description'] ?? ''}',
-        asset = j['asset'] as String;
+    : id = j['id'] as String,
+      name = j['name'] as String,
+      type = j['type'] as String,
+      version = '${j['version']}',
+      description = '${j['description'] ?? ''}',
+      asset = j['asset'] as String;
   final String id, name, type, version, description, asset;
 
   String get typeLabel => switch (type) {
-        'content-resolver' => 'Music source',
-        'content-importer' => 'Playlist importer',
-        'chart-provider' => 'Charts',
-        'lyrics-provider' => 'Lyrics',
-        _ => 'Search suggestions',
-      };
+    'content-resolver' => 'Music source',
+    'content-importer' => 'Playlist importer',
+    'chart-provider' => 'Charts',
+    'lyrics-provider' => 'Lyrics',
+    _ => 'Search suggestions',
+  };
 }
 
 class PluginManager extends ChangeNotifier {
@@ -127,8 +127,10 @@ class PluginManager extends ChangeNotifier {
   /// Reads the newest release so updates and checksums come from GitHub.
   Future<void> refreshRepository() async {
     final r = await http
-        .get(Uri.parse('https://api.github.com/repos/$repo/releases/latest'),
-            headers: {'Accept': 'application/vnd.github+json'})
+        .get(
+          Uri.parse('https://api.github.com/repos/$repo/releases/latest'),
+          headers: {'Accept': 'application/vnd.github+json'},
+        )
         .timeout(const Duration(seconds: 15));
     if (r.statusCode != 200) throw PluginException('Repository returned ${r.statusCode}');
     final j = jsonDecode(r.body) as Json;
@@ -153,7 +155,8 @@ class PluginManager extends ChangeNotifier {
     errors.remove(p.id);
     notifyListeners();
     try {
-      final url = _assets[p.asset]?['browser_download_url'] as String? ??
+      final url =
+          _assets[p.asset]?['browser_download_url'] as String? ??
           'https://github.com/$repo/releases/download/$tag/${p.asset}';
       final r = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 60));
       if (r.statusCode != 200) throw PluginException('Download failed (${r.statusCode})');
@@ -205,8 +208,7 @@ class PluginManager extends ChangeNotifier {
     return r is Map ? r['data'] : null;
   }
 
-  Future<dynamic> _resolver(String id, dynamic command) =>
-      _call(id, 'ContentResolver', command);
+  Future<dynamic> _resolver(String id, dynamic command) => _call(id, 'ContentResolver', command);
 
   Future<List<Section>> home() async {
     final id = preferredSource;
@@ -222,17 +224,19 @@ class PluginManager extends ChangeNotifier {
   Future<List<Entry>> search(String query, String filter, {String? source}) async {
     final ids = source != null ? [source] : ofType('content-resolver');
     Object? failure;
-    final results = await Future.wait(ids.map((id) async {
-      try {
-        final d = await _resolver(id, {
-          'Search': {'query': query, 'filter': filter, 'page_token': null},
-        }) as Map;
-        return Entry.list(d['items']);
-      } catch (e) {
-        failure = e;
-        return <Entry>[];
-      }
-    }));
+    final results = await Future.wait(
+      ids.map((id) async {
+        try {
+          final d = await _resolver(id, {
+            'Search': {'query': query, 'filter': filter, 'page_token': null},
+          }) as Map;
+          return Entry.list(d['items']);
+        } catch (e) {
+          failure = e;
+          return <Entry>[];
+        }
+      }),
+    );
     final all = results.expand((r) => r).toList();
     if (all.isEmpty && failure != null) throw failure!;
     return all;
@@ -240,18 +244,20 @@ class PluginManager extends ChangeNotifier {
 
   Future<List<String>> suggest(String query) async {
     final out = <String>{};
-    await Future.wait(ofType('search-suggestion-provider').map((id) async {
-      try {
-        final d = await _call(id, 'SearchSuggestionProvider', {
-          'GetSuggestions': {'query': query, 'limit': 5, 'include_entities': true},
-        }) as List;
-        for (final s in d.cast<Map>()) {
-          out.add(s['type'] == 'Query' ? '${s['data']}' : '${(s['data'] as Map)['title']}');
+    await Future.wait(
+      ofType('search-suggestion-provider').map((id) async {
+        try {
+          final d = await _call(id, 'SearchSuggestionProvider', {
+            'GetSuggestions': {'query': query, 'limit': 5, 'include_entities': true},
+          }) as List;
+          for (final s in d.cast<Map>()) {
+            out.add(s['type'] == 'Query' ? '${s['data']}' : '${(s['data'] as Map)['title']}');
+          }
+        } catch (_) {
+          // Suggestions are optional; a failing provider is simply left out.
         }
-      } catch (_) {
-        // Suggestions are optional; a failing provider is simply left out.
-      }
-    }));
+      }),
+    );
     return out.take(10).toList();
   }
 
@@ -262,7 +268,9 @@ class PluginManager extends ChangeNotifier {
         EntryKind.album => 'GetAlbumDetails',
         EntryKind.artist => 'GetArtistDetails',
         _ => 'GetPlaylistDetails',
-      }: {'id': e.id},
+      }: {
+        'id': e.id,
+      },
     }) as Map).cast<String, dynamic>();
     final rows = e.kind == EntryKind.artist
         ? data['top_tracks'] as List
@@ -337,9 +345,7 @@ class PluginManager extends ChangeNotifier {
     d.sort((a, b) => (rank[b['quality']] ?? 0).compareTo(rank[a['quality']] ?? 0));
     return (
       url: d.first['url'] as String,
-      headers: {
-        for (final h in (d.first['headers'] as List? ?? [])) '${h[0]}': '${h[1]}',
-      },
+      headers: {for (final h in (d.first['headers'] as List? ?? [])) '${h[0]}': '${h[1]}'},
     );
   }
 
@@ -348,19 +354,23 @@ class PluginManager extends ChangeNotifier {
     for (final id in ofType('content-resolver')) {
       if (id == t.source) continue;
       try {
-        final found = (await search('${t.title} ${t.artist}', 'Track', source: id))
-            .map((e) => e.track)
-            .whereType<Track>()
-            .toList()
-          ..sort((a, b) => matchScore(t, b).compareTo(matchScore(t, a)));
+        final found =
+            (await search(
+                '${t.title} ${t.artist}',
+                'Track',
+                source: id,
+              )).map((e) => e.track).whereType<Track>().toList()
+              ..sort((a, b) => matchScore(t, b).compareTo(matchScore(t, a)));
         if (found.isNotEmpty && matchScore(t, found.first) >= 2) return found.first;
       } catch (_) {
         // Try the next source.
       }
     }
-    throw PluginException(ofType('content-resolver').isEmpty
-        ? 'Install a music source in Plugins first'
-        : 'Could not find "${t.title}" in your music sources');
+    throw PluginException(
+      ofType('content-resolver').isEmpty
+          ? 'Install a music source in Plugins first'
+          : 'Could not find "${t.title}" in your music sources',
+    );
   }
 
   Future<SongLyrics?> lyrics(Track t) async {
@@ -379,7 +389,9 @@ class PluginManager extends ChangeNotifier {
         });
         if (d is List && d.isNotEmpty) {
           return SongLyrics.fromPlugin(
-              (d[0] as Map).cast(), (d[1] as Map?)?.cast<String, dynamic>());
+            (d[0] as Map).cast(),
+            (d[1] as Map?)?.cast<String, dynamic>(),
+          );
         }
       } catch (e) {
         failure = e;

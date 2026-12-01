@@ -6,6 +6,7 @@ import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 
+import 'jam.dart';
 import 'library.dart';
 import 'models.dart';
 import 'plugins.dart';
@@ -13,10 +14,13 @@ import 'plugins.dart';
 enum Repeat { off, all, one }
 
 /// Owns the queue. Streams are resolved when a song starts, because links expire.
-class LoopPlayer extends BaseAudioHandler with SeekHandler {
+class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer {
   LoopPlayer(this.plugins, this.library) {
     _audio.playbackEventStream.listen((_) => _publish(), onError: (Object e, _) => _onError(e));
-    _audio.playingStream.listen((_) => _publish());
+    _audio.playingStream.listen((_) {
+      _publish();
+      _bump.value++;
+    });
     _audio.processingStateStream.listen((s) {
       if (s == ProcessingState.completed && !resolving.value) _finished();
     });
@@ -37,6 +41,84 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler {
   int _failures = 0;
   bool _retried = false;
   List<Track> _ordered = [];
+  final _bump = ValueNotifier<int>(0);
+  String? _loadedId;
+
+  // ---- Jam -------------------------------------------------------------------
+
+  void Function(String op, Json data)? _remote;
+
+  /// Sends a button press to the Jam host; false when not a guest.
+  bool _sent(String op, [Json data = const {}]) {
+    final send = _remote;
+    if (send == null) return false;
+    send(op, data);
+    return true;
+  }
+
+  @override
+  set remote(void Function(String op, Json data)? send) {
+    _remote = send;
+    if (send == null) _ordered = List.of(tracks.value);
+  }
+
+  @override
+  List<Track> get jamQueue => tracks.value;
+  @override
+  int get jamIndex => index;
+  @override
+  bool get jamPlaying => _audio.playing && !resolving.value;
+  @override
+  int get positionMs => resolving.value ? 0 : _audio.position.inMilliseconds;
+  @override
+  late final Listenable changes = Listenable.merge([current, tracks, resolving, _bump]);
+  @override
+  void mute(bool value) => _audio.setVolume(value ? 0 : 1);
+
+  @override
+  void run(String op, Json data) {
+    switch (op) {
+      case 'add':
+        addLast(data['track'] as Track);
+      case 'addNext':
+        addNext(data['track'] as Track);
+      case 'jump':
+        jumpTo(data['index'] as int);
+      case 'remove':
+        removeAt(data['index'] as int);
+      case 'seek':
+        seek(Duration(milliseconds: data['ms'] as int));
+      case 'play':
+        play();
+      case 'pause':
+        pause();
+      case 'next':
+        skipToNext();
+      case 'previous':
+        skipToPrevious();
+    }
+  }
+
+  @override
+  void follow(List<Track>? list, int i, bool playing, int ms) {
+    if (list != null) tracks.value = List.of(list);
+    if (i < 0 || i >= tracks.value.length) return;
+    final t = tracks.value[i];
+    index = i;
+    if (current.value?.id != t.id) {
+      _start(
+        i,
+        at: Duration(milliseconds: ms),
+        autoplay: playing,
+      );
+      return;
+    }
+    if (resolving.value || _loadedId != t.id) return;
+    if (playing != _audio.playing) playing ? _audio.play() : _audio.pause();
+    if ((_audio.position.inMilliseconds - ms).abs() > 1200) {
+      _audio.seek(Duration(milliseconds: ms));
+    }
+  }
 
   Stream<bool> get playing => _audio.playingStream;
   bool get isPlaying => _audio.playing;
@@ -45,9 +127,10 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler {
       _audio.duration ?? Duration(milliseconds: current.value?.durationMs ?? 0);
   late final Stream<Duration> positions = _audio
       .createPositionStream(
-          steps: 4000,
-          minPeriod: const Duration(milliseconds: 60),
-          maxPeriod: const Duration(milliseconds: 120))
+        steps: 4000,
+        minPeriod: const Duration(milliseconds: 60),
+        maxPeriod: const Duration(milliseconds: 120),
+      )
       .asBroadcastStream();
 
   Future<void> setup() async {
@@ -57,6 +140,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler {
 
   Future<void> playAll(List<Track> list, [int start = 0]) async {
     if (list.isEmpty) return;
+    if (_sent('add', {'track': shareTrack(list[start])})) return;
     _ordered = List.of(list);
     shuffled.value = false;
     tracks.value = List.of(list);
@@ -67,6 +151,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler {
   /// Plays one song, then fills the queue with similar ones.
   Future<void> playWithRadio(Track t) async {
     await playAll([t]);
+    if (_remote != null) return;
     try {
       final more = await plugins.radio(t);
       if (tracks.value.length == 1 && current.value?.id == t.id) {
@@ -80,6 +165,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler {
   }
 
   void addNext(Track t) {
+    if (_sent('addNext', {'track': shareTrack(t)})) return;
     if (current.value == null) {
       playAll([t]);
       return;
@@ -90,6 +176,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler {
   }
 
   void addLast(Track t) {
+    if (_sent('add', {'track': shareTrack(t)})) return;
     if (current.value == null) {
       playAll([t]);
       return;
@@ -101,6 +188,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler {
 
   void removeAt(int i) {
     if (i == index || i < 0 || i >= tracks.value.length) return;
+    if (_sent('remove', {'id': tracks.value[i].id})) return;
     final removed = tracks.value[i];
     tracks.value = List.of(tracks.value)..removeAt(i);
     _ordered.remove(removed);
@@ -108,14 +196,17 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler {
     _publish();
   }
 
-  Future<void> jumpTo(int i) {
+  Future<void> jumpTo(int i) async {
+    if (i < 0 || i >= tracks.value.length) return;
+    if (_sent('jump', {'id': tracks.value[i].id})) return;
     _failures = 0;
-    return _start(i);
+    await _start(i);
   }
 
   void toggleShuffle() {
     final now = current.value;
-    if (now == null) return;
+    // The host sets the order in a Jam.
+    if (now == null || _remote != null) return;
     shuffled.value = !shuffled.value;
     if (shuffled.value) {
       final rest = List.of(tracks.value)..removeAt(index);
@@ -132,23 +223,26 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler {
   void cycleRepeat() =>
       repeat.value = Repeat.values[(repeat.value.index + 1) % Repeat.values.length];
 
-  Future<void> _start(int i, {Duration at = Duration.zero}) async {
+  Future<void> _start(int i, {Duration at = Duration.zero, bool autoplay = true}) async {
     if (i < 0 || i >= tracks.value.length) return;
     final gen = ++_generation;
     final t = tracks.value[i];
     index = i;
+    _loadedId = null;
     if (at == Duration.zero) _retried = false;
     current.value = t;
     error.value = null;
     resolving.value = true;
-    mediaItem.add(MediaItem(
-      id: t.id,
-      title: t.title,
-      artist: t.artist,
-      album: t.album,
-      artUri: t.art == null ? null : Uri.tryParse(t.art!),
-      duration: t.durationMs == null ? null : Duration(milliseconds: t.durationMs!),
-    ));
+    mediaItem.add(
+      MediaItem(
+        id: t.id,
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        artUri: t.art == null ? null : Uri.tryParse(t.art!),
+        duration: t.durationMs == null ? null : Duration(milliseconds: t.durationMs!),
+      ),
+    );
     _publish();
     try {
       await _audio.pause();
@@ -157,23 +251,27 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler {
       } else {
         final s = await plugins.stream(t);
         if (gen != _generation) return;
-        await _audio.setUrl(s.url,
-            headers: s.headers.isEmpty ? null : s.headers, initialPosition: at);
+        await _audio.setUrl(
+          s.url,
+          headers: s.headers.isEmpty ? null : s.headers,
+          initialPosition: at,
+        );
       }
       if (gen != _generation) return;
       final d = _audio.duration;
       if (d != null) mediaItem.add(mediaItem.value!.copyWith(duration: d));
+      _loadedId = t.id;
       resolving.value = false;
       _failures = 0;
       library.addRecent(t);
-      unawaited(_audio.play());
+      if (autoplay) unawaited(_audio.play());
     } catch (e) {
       if (gen != _generation || e is PlayerInterruptedException) return;
       resolving.value = false;
       error.value = e is PluginException ? '$e' : 'Could not play "${t.title}"';
       _publish();
       // Skip a broken song, but stop instead of racing through the queue.
-      if (++_failures < 3 && i + 1 < tracks.value.length) {
+      if (_remote == null && ++_failures < 3 && i + 1 < tracks.value.length) {
         await Future<void>.delayed(const Duration(seconds: 2));
         if (gen == _generation) await _start(i + 1);
       }
@@ -188,6 +286,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler {
   }
 
   void _finished() {
+    if (_remote != null) return; // The host moves on.
     if (repeat.value == Repeat.one) {
       _audio.seek(Duration.zero);
       _audio.play();
@@ -197,14 +296,25 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler {
   }
 
   @override
-  Future<void> play() => _audio.play();
+  Future<void> play() async {
+    if (!_sent('play')) unawaited(_audio.play());
+  }
+
   @override
-  Future<void> pause() => _audio.pause();
+  Future<void> pause() async {
+    if (!_sent('pause')) await _audio.pause();
+  }
+
   @override
-  Future<void> seek(Duration position) => _audio.seek(position);
+  Future<void> seek(Duration position) async {
+    if (_sent('seek', {'ms': position.inMilliseconds})) return;
+    await _audio.seek(position);
+    _bump.value++;
+  }
 
   @override
   Future<void> skipToNext() async {
+    if (_sent('next')) return;
     if (index + 1 < tracks.value.length) {
       await _start(index + 1);
     } else if (repeat.value == Repeat.all && tracks.value.isNotEmpty) {
@@ -217,6 +327,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> skipToPrevious() async {
+    if (_sent('previous')) return;
     if (_audio.position > const Duration(seconds: 4) || index <= 0) {
       await _audio.seek(Duration.zero);
     } else {
@@ -232,27 +343,29 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler {
   }
 
   void _publish() {
-    playbackState.add(PlaybackState(
-      controls: [
-        MediaControl.skipToPrevious,
-        _audio.playing ? MediaControl.pause : MediaControl.play,
-        MediaControl.skipToNext,
-      ],
-      systemActions: const {MediaAction.seek},
-      androidCompactActionIndices: const [0, 1, 2],
-      processingState: resolving.value
-          ? AudioProcessingState.loading
-          : switch (_audio.processingState) {
-              ProcessingState.idle => AudioProcessingState.idle,
-              ProcessingState.loading => AudioProcessingState.loading,
-              ProcessingState.buffering => AudioProcessingState.buffering,
-              ProcessingState.ready => AudioProcessingState.ready,
-              ProcessingState.completed => AudioProcessingState.completed,
-            },
-      playing: _audio.playing,
-      updatePosition: _audio.position,
-      bufferedPosition: _audio.bufferedPosition,
-      queueIndex: index < 0 ? null : index,
-    ));
+    playbackState.add(
+      PlaybackState(
+        controls: [
+          MediaControl.skipToPrevious,
+          _audio.playing ? MediaControl.pause : MediaControl.play,
+          MediaControl.skipToNext,
+        ],
+        systemActions: const {MediaAction.seek},
+        androidCompactActionIndices: const [0, 1, 2],
+        processingState: resolving.value
+            ? AudioProcessingState.loading
+            : switch (_audio.processingState) {
+                ProcessingState.idle => AudioProcessingState.idle,
+                ProcessingState.loading => AudioProcessingState.loading,
+                ProcessingState.buffering => AudioProcessingState.buffering,
+                ProcessingState.ready => AudioProcessingState.ready,
+                ProcessingState.completed => AudioProcessingState.completed,
+              },
+        playing: _audio.playing,
+        updatePosition: _audio.position,
+        bufferedPosition: _audio.bufferedPosition,
+        queueIndex: index < 0 ? null : index,
+      ),
+    );
   }
 }

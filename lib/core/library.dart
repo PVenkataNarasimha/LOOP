@@ -47,12 +47,14 @@ class Library extends ChangeNotifier {
   Future<void> _save() async {
     List<Json> out(List<Track> l) => l.map((t) => t.toJson()).toList();
     final tmp = File('${_file.path}.tmp');
-    await tmp.writeAsString(jsonEncode({
-      'liked': out(liked),
-      'recent': out(recent),
-      'local': out(local),
-      'playlists': playlists.map((p) => p.toJson()).toList(),
-    }));
+    await tmp.writeAsString(
+      jsonEncode({
+        'liked': out(liked),
+        'recent': out(recent),
+        'local': out(local),
+        'playlists': playlists.map((p) => p.toJson()).toList(),
+      }),
+    );
     await tmp.rename(_file.path);
   }
 
@@ -110,12 +112,13 @@ class Library extends ChangeNotifier {
     final parts = base.split(' - ');
     local.removeWhere((t) => t.id == 'local::$dest');
     local.insert(
-        0,
-        Track(
-          id: 'local::$dest',
-          title: parts.length > 1 ? parts.sublist(1).join(' - ') : base,
-          artist: parts.length > 1 ? parts.first : 'On this phone',
-        ));
+      0,
+      Track(
+        id: 'local::$dest',
+        title: parts.length > 1 ? parts.sublist(1).join(' - ') : base,
+        artist: parts.length > 1 ? parts.first : 'On this phone',
+      ),
+    );
     _changed();
   }
 

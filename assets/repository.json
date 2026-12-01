@@ -1,0 +1,103 @@
+{
+ "name": "BloomFactory (Unofficial + Community)",
+ "repo": "kojima-ui/bloom-factory",
+ "tag": "factory11",
+ "plugins": [
+  {
+   "id": "chart-provider.bloomfactory.billboard",
+   "name": "billboard",
+   "type": "chart-provider",
+   "version": "1",
+   "description": "Billboard chart data provider for Bloomee",
+   "asset": "billboard.bex"
+  },
+  {
+   "id": "content-importer.bloomfactory.applemusicimporter",
+   "name": "apple-music-importer",
+   "type": "content-importer",
+   "version": "1",
+   "description": "Import Apple Music playlists and albums importer.",
+   "asset": "applemusicimporter.bex"
+  },
+  {
+   "id": "content-importer.bloomfactory.jiosaavnimporter",
+   "name": "jiosaavn-importer",
+   "type": "content-importer",
+   "version": "1",
+   "description": "Import Jiosaavn playlists and albums into bloomee.",
+   "asset": "jiosaavnimporter.bex"
+  },
+  {
+   "id": "content-importer.bloomfactory.spotifyimporter",
+   "name": "spotify-importer",
+   "type": "content-importer",
+   "version": "4",
+   "description": "Import Spotify playlists and albums into Bloomee with robust Spotify web token extraction, API-first fetching, and embed fallback",
+   "asset": "spotifyimporter.bex"
+  },
+  {
+   "id": "content-importer.bloomfactory.ytmusicimporter",
+   "name": "ytmusic-importer",
+   "type": "content-importer",
+   "version": "1",
+   "description": "Import YouTube Music playlists and albums into Bloomee.",
+   "asset": "ytmusicimporter.bex"
+  },
+  {
+   "id": "content-resolver.bloomfactory.jisaavn",
+   "name": "jisaavn",
+   "type": "content-resolver",
+   "version": "2",
+   "description": "Jiosaavn based content provider.",
+   "asset": "jisaavn.bex"
+  },
+  {
+   "id": "content-resolver.bloomfactory.ytmusic",
+   "name": "ytmusic",
+   "type": "content-resolver",
+   "version": "5",
+   "description": "Music streaming integration powered by YouTube Music.",
+   "asset": "ytmusic.bex"
+  },
+  {
+   "id": "content-resolver.bloomfactory.ytvideo",
+   "name": "ytvideo",
+   "type": "content-resolver",
+   "version": "4",
+   "description": "Resolve YouTube video content.",
+   "asset": "ytvideo.bex"
+  },
+  {
+   "id": "lyrics-provider.bloomfactory.lrcnet",
+   "name": "lrcnet",
+   "type": "lyrics-provider",
+   "version": "1",
+   "description": "It fetches lyrics from LRCNet API, which is a free and open source lyrics database.",
+   "asset": "lrcnet.bex"
+  },
+  {
+   "id": "search-suggestion-provider.bloomfactory.itunessearchsuggestions",
+   "name": "itunes-search-suggestions",
+   "type": "search-suggestion-provider",
+   "version": "1",
+   "description": "Fast search suggestions powered by iTunes Search API and Apple Music RSS.",
+   "asset": "itunessearchsuggestions.bex"
+  },
+  {
+   "id": "search-suggestion-provider.bloomfactory.musicbrainzsuggestions",
+   "name": "musicbrainz-suggestions",
+   "type": "search-suggestion-provider",
+   "version": "1",
+   "description": "Search suggestions powered by MusicBrainz API.",
+   "asset": "musicbrainzsuggestions.bex"
+  },
+  {
+   "id": "search-suggestion-provider.bloomfactory.ytmusicsearchsuggestion",
+   "name": "ytmusic-search-suggestion",
+   "type": "search-suggestion-provider",
+   "version": "1",
+   "description": "Search suggestions powered by YouTube Music API.",
+   "asset": "ytmusicsearchsuggestion.bex"
+  }
+ ]
+}

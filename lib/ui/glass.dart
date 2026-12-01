@@ -1,0 +1,477 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+import 'dart:ui' as ui;
+
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../core/library.dart';
+import '../core/models.dart';
+import '../core/player.dart';
+import '../core/plugins.dart';
+import '../core/updater.dart';
+
+// App-wide services, created once in main().
+late final PluginManager plugins;
+late final Library library;
+late final LoopPlayer player;
+final updater = Updater();
+final look = Look();
+
+enum Glass { frosted, clear, solid }
+
+enum Backdrop { moving, still, plain }
+
+class Look extends ChangeNotifier {
+  SharedPreferences? _prefs;
+  ThemeMode mode = ThemeMode.dark;
+  Glass glass = Glass.frosted;
+  Backdrop backdrop = Backdrop.moving;
+
+  Future<void> init() async {
+    final p = _prefs = await SharedPreferences.getInstance();
+    T read<T extends Enum>(String key, List<T> values, T fallback) =>
+        values.where((v) => v.name == p.getString(key)).firstOrNull ?? fallback;
+    mode = read('mode', ThemeMode.values, mode);
+    glass = read('glass', Glass.values, glass);
+    backdrop = read('backdrop', Backdrop.values, backdrop);
+  }
+
+  void set({ThemeMode? mode, Glass? glass, Backdrop? backdrop}) {
+    this.mode = mode ?? this.mode;
+    this.glass = glass ?? this.glass;
+    this.backdrop = backdrop ?? this.backdrop;
+    _prefs?.setString('mode', this.mode.name);
+    _prefs?.setString('glass', this.glass.name);
+    _prefs?.setString('backdrop', this.backdrop.name);
+    notifyListeners();
+  }
+}
+
+// ---- Accent from cover art -------------------------------------------------
+
+const fallbackAccent = Color(0xFF4FC3B0);
+final accentSeed = ValueNotifier<Color>(fallbackAccent);
+
+ImageProvider? artProvider(String? url) {
+  if (url == null || url.isEmpty) return null;
+  if (url.startsWith('http')) return CachedNetworkImageProvider(url);
+  return FileImage(File(url));
+}
+
+Future<void> updateAccent(String? url) async {
+  final provider = artProvider(url);
+  if (provider == null) {
+    accentSeed.value = fallbackAccent;
+    return;
+  }
+  final done = Completer<ui.Image>();
+  final stream = ResizeImage(provider, width: 32, height: 32).resolve(ImageConfiguration.empty);
+  final listener = ImageStreamListener(
+    (info, _) {
+      if (!done.isCompleted) done.complete(info.image.clone());
+      info.dispose();
+    },
+    onError: (e, _) {
+      if (!done.isCompleted) done.completeError(e);
+    },
+  );
+  stream.addListener(listener);
+  try {
+    final image = await done.future.timeout(const Duration(seconds: 12));
+    final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    image.dispose();
+    if (data != null && player.current.value?.art == url) {
+      accentSeed.value = dominant(data.buffer.asUint8List());
+    }
+  } catch (_) {
+    accentSeed.value = fallbackAccent;
+  } finally {
+    stream.removeListener(listener);
+  }
+}
+
+/// Picks the strongest colourful hue from RGBA pixels.
+Color dominant(List<int> rgba) {
+  final weight = List.filled(24, 0.0);
+  final sums = List.generate(24, (_) => [0.0, 0.0, 0.0]);
+  for (var i = 0; i + 3 < rgba.length; i += 4) {
+    final hsl = HSLColor.fromColor(Color.fromARGB(255, rgba[i], rgba[i + 1], rgba[i + 2]));
+    final w = hsl.saturation * (1 - (hsl.lightness - 0.5).abs() * 2);
+    if (w < 0.08) continue;
+    final bin = (hsl.hue / 15).floor() % 24;
+    weight[bin] += w;
+    for (var c = 0; c < 3; c++) {
+      sums[bin][c] += rgba[i + c] * w;
+    }
+  }
+  var best = 0;
+  for (var i = 1; i < 24; i++) {
+    if (weight[i] > weight[best]) best = i;
+  }
+  if (weight[best] < 1) return const Color(0xFFB8BCC6);
+  int c(int k) => (sums[best][k] / weight[best]).round().clamp(0, 255);
+  return Color.fromARGB(255, c(0), c(1), c(2));
+}
+
+double contrast(Color a, Color b) {
+  final x = a.computeLuminance(), y = b.computeLuminance();
+  return (max(x, y) + 0.05) / (min(x, y) + 0.05);
+}
+
+/// Shifts lightness until the accent is readable on [background].
+Color readable(Color c, Color background) {
+  var hsl = HSLColor.fromColor(c);
+  final step = background.computeLuminance() < 0.4 ? 0.03 : -0.03;
+  while (contrast(hsl.toColor(), background) < 4.5) {
+    final next = hsl.lightness + step;
+    if (next <= 0 || next >= 1) break;
+    hsl = hsl.withLightness(next);
+  }
+  return hsl.toColor();
+}
+
+ThemeData loopTheme(Brightness b, Color seed) {
+  final dark = b == Brightness.dark;
+  final bg = dark ? const Color(0xFF0B0D12) : const Color(0xFFF1F3F7);
+  final accent = readable(seed, bg);
+  final scheme = ColorScheme.fromSeed(seedColor: seed, brightness: b).copyWith(
+    primary: accent,
+    onPrimary: contrast(Colors.black, accent) > 4.5 ? Colors.black : Colors.white,
+    surface: bg,
+    onSurface: dark ? const Color(0xFFF5F6FA) : const Color(0xFF12141A),
+    onSurfaceVariant: dark ? const Color(0xFFB3B8C6) : const Color(0xFF4A5060),
+  );
+  return ThemeData(
+    colorScheme: scheme,
+    brightness: b,
+    scaffoldBackgroundColor: Colors.transparent,
+    splashFactory: InkSparkle.splashFactory,
+  );
+}
+
+// ---- Glass -----------------------------------------------------------------
+
+class GlassBox extends StatelessWidget {
+  const GlassBox({
+    super.key,
+    required this.child,
+    this.radius = 24,
+    this.padding = EdgeInsets.zero,
+  });
+  final Widget child;
+  final double radius;
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: look,
+      builder: (context, _) {
+        final dark = Theme.of(context).brightness == Brightness.dark;
+        final solid = look.glass == Glass.solid || MediaQuery.highContrastOf(context);
+        final r = BorderRadius.circular(radius);
+        final base = dark ? const Color(0xFF1A1E28) : Colors.white;
+        final body = DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: r,
+            color: solid
+                ? base
+                : base.withValues(alpha: look.glass == Glass.clear ? 0.42 : 0.62),
+            border: Border.all(
+                color: (dark ? Colors.white : Colors.black)
+                    .withValues(alpha: solid ? 0.2 : 0.10)),
+            gradient: solid
+                ? null
+                : LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Color.alphaBlend(Colors.white.withValues(alpha: dark ? 0.10 : 0.5), base)
+                          .withValues(alpha: look.glass == Glass.clear ? 0.44 : 0.66),
+                      base.withValues(alpha: look.glass == Glass.clear ? 0.34 : 0.56),
+                    ],
+                  ),
+          ),
+          child: Padding(padding: padding, child: child),
+        );
+        if (solid) return ClipRRect(borderRadius: r, child: body);
+        final sigma = look.glass == Glass.clear ? 8.0 : 24.0;
+        return ClipRRect(
+          borderRadius: r,
+          child: BackdropFilter(
+            filter: ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+            child: body,
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Blurred cover art behind everything, drifting slowly.
+class ArtBackdrop extends StatefulWidget {
+  const ArtBackdrop({super.key, this.strength = 0.55});
+  final double strength;
+  @override
+  State<ArtBackdrop> createState() => _ArtBackdropState();
+}
+
+class _ArtBackdropState extends State<ArtBackdrop> with SingleTickerProviderStateMixin {
+  late final _c = AnimationController(vsync: this, duration: const Duration(seconds: 48));
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([look, player.current, accentSeed]),
+      builder: (context, _) {
+        final scheme = Theme.of(context).colorScheme;
+        final move =
+            look.backdrop == Backdrop.moving && !MediaQuery.disableAnimationsOf(context);
+        if (move && !_c.isAnimating) _c.repeat();
+        if (!move && _c.isAnimating) _c.stop();
+        final art = artProvider(player.current.value?.art);
+        if (look.backdrop == Backdrop.plain || MediaQuery.highContrastOf(context)) {
+          return ColoredBox(color: scheme.surface, child: const SizedBox.expand());
+        }
+        final Widget layer = art == null
+            ? DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    center: const Alignment(-0.6, -0.8),
+                    radius: 1.3,
+                    colors: [accentSeed.value.withValues(alpha: 0.75), scheme.surface],
+                  ),
+                ),
+                child: const SizedBox.expand(),
+              )
+            : ImageFiltered(
+                imageFilter: ui.ImageFilter.blur(
+                    sigmaX: 40, sigmaY: 40, tileMode: TileMode.mirror),
+                child: Image(
+                  image: ResizeImage(art, width: 200),
+                  fit: BoxFit.cover,
+                  width: double.infinity,
+                  height: double.infinity,
+                  gaplessPlayback: true,
+                  errorBuilder: (_, _, _) => const SizedBox.expand(),
+                ),
+              );
+        return Stack(fit: StackFit.expand, children: [
+          ColoredBox(color: scheme.surface),
+          RepaintBoundary(
+            child: ClipRect(
+              child: AnimatedBuilder(
+                animation: _c,
+                child: RepaintBoundary(child: layer),
+                builder: (_, child) {
+                  final a = _c.value * 2 * pi;
+                  return Transform(
+                    alignment: Alignment.center,
+                    transform: Matrix4.identity()
+                      ..translateByDouble(sin(a) * 40, cos(a) * 60, 0, 1)
+                      ..rotateZ(sin(a) * 0.25)
+                      ..scaleByDouble(1.7, 1.7, 1, 1),
+                    child: child,
+                  );
+                },
+              ),
+            ),
+          ),
+          ColoredBox(color: scheme.surface.withValues(alpha: widget.strength)),
+        ]);
+      },
+    );
+  }
+}
+
+class Cover extends StatelessWidget {
+  const Cover(this.url, {super.key, this.size, this.radius = 14, this.round = false});
+  final String? url;
+  final double? size;
+  final double radius;
+  final bool round;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final empty = ColoredBox(
+      color: scheme.primary.withValues(alpha: 0.18),
+      child: Center(child: Icon(Icons.music_note_rounded, color: scheme.primary)),
+    );
+    final p = artProvider(url);
+    final px = size == null ? 800 : (size! * MediaQuery.devicePixelRatioOf(context)).round();
+    final image = p == null
+        ? empty
+        : Image(
+            image: ResizeImage(p, width: px, policy: ResizeImagePolicy.fit),
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) => empty,
+          );
+    final box = SizedBox(width: size, height: size, child: AspectRatio(aspectRatio: 1, child: image));
+    return round
+        ? ClipOval(child: box)
+        : ClipRRect(borderRadius: BorderRadius.circular(radius), child: box);
+  }
+}
+
+void toast(BuildContext context, String text) => ScaffoldMessenger.of(context)
+  ..clearSnackBars()
+  ..showSnackBar(SnackBar(
+    content: Text(text),
+    behavior: SnackBarBehavior.floating,
+    duration: const Duration(seconds: 3),
+  ));
+
+String clock(Duration d) =>
+    '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
+
+// ---- Shared track widgets ---------------------------------------------------
+
+class TrackTile extends StatelessWidget {
+  const TrackTile(this.track, {super.key, required this.onTap, this.onRemove, this.number});
+  final Track track;
+  final VoidCallback onTap;
+  final VoidCallback? onRemove;
+  final int? number;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return ValueListenableBuilder(
+      valueListenable: player.current,
+      builder: (context, now, _) => ListTile(
+        contentPadding: const EdgeInsets.only(left: 16, right: 4),
+        leading: Cover(track.art, size: 50, radius: 10),
+        title: Text(
+          number == null ? track.title : '$number. ${track.title}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontWeight: FontWeight.w600,
+            color: now?.id == track.id ? scheme.primary : null,
+          ),
+        ),
+        subtitle: Text(track.artist, maxLines: 1, overflow: TextOverflow.ellipsis),
+        trailing: IconButton(
+          tooltip: 'More options',
+          icon: const Icon(Icons.more_horiz_rounded),
+          onPressed: () => trackMenu(context, track, onRemove: onRemove),
+        ),
+        onTap: onTap,
+        onLongPress: () => trackMenu(context, track, onRemove: onRemove),
+      ),
+    );
+  }
+}
+
+Future<T?> glassSheet<T>(BuildContext context, Widget child) => showModalBottomSheet<T>(
+      context: context,
+      isScrollControlled: true,
+      useRootNavigator: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+              10, 60, 10, 10 + MediaQuery.viewInsetsOf(context).bottom),
+          child: GlassBox(
+            radius: 30,
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Material(
+              type: MaterialType.transparency,
+              child: SingleChildScrollView(child: child),
+            ),
+          ),
+        ),
+      ),
+    );
+
+void trackMenu(BuildContext context, Track t, {VoidCallback? onRemove}) {
+  glassSheet<void>(
+    context,
+    Builder(builder: (sheet) {
+      Widget item(IconData icon, String label, VoidCallback action) => ListTile(
+            leading: Icon(icon),
+            title: Text(label),
+            onTap: () {
+              Navigator.pop(sheet);
+              action();
+            },
+          );
+      return Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(
+          leading: Cover(t.art, size: 50, radius: 10),
+          title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: Text(t.artist, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ),
+        item(library.isLiked(t) ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+            library.isLiked(t) ? 'Remove from liked' : 'Like', () => library.toggleLike(t)),
+        item(Icons.queue_play_next_rounded, 'Play next', () => player.addNext(t)),
+        item(Icons.queue_music_rounded, 'Add to queue', () => player.addLast(t)),
+        item(Icons.playlist_add_rounded, 'Add to playlist', () => _pickPlaylist(context, t)),
+        if (!t.isLocal) item(Icons.sensors_rounded, 'Start radio', () => player.playWithRadio(t)),
+        if (onRemove != null) item(Icons.delete_outline_rounded, 'Remove from here', onRemove),
+      ]);
+    }),
+  );
+}
+
+void _pickPlaylist(BuildContext context, Track t) {
+  glassSheet<void>(
+    context,
+    Builder(
+      builder: (sheet) => Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(
+          leading: const Icon(Icons.add_rounded),
+          title: const Text('New playlist'),
+          onTap: () async {
+            Navigator.pop(sheet);
+            final name = await askText(context, 'New playlist', 'Name');
+            if (name != null) library.addTo(library.create(name), t);
+          },
+        ),
+        for (final p in library.playlists)
+          ListTile(
+            leading: Cover(p.tracks.firstOrNull?.art, size: 44, radius: 10),
+            title: Text(p.name),
+            subtitle: Text('${p.tracks.length} songs'),
+            onTap: () {
+              Navigator.pop(sheet);
+              library.addTo(p, t);
+            },
+          ),
+      ]),
+    ),
+  );
+}
+
+Future<String?> askText(BuildContext context, String title, String hint) async {
+  final c = TextEditingController();
+  final v = await showDialog<String>(
+    context: context,
+    builder: (d) => AlertDialog(
+      title: Text(title),
+      content: TextField(
+        controller: c,
+        autofocus: true,
+        decoration: InputDecoration(hintText: hint),
+        onSubmitted: (s) => Navigator.pop(d, s),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(d, c.text), child: const Text('OK')),
+      ],
+    ),
+  );
+  final text = v?.trim() ?? '';
+  return text.isEmpty ? null : text;
+}

@@ -1,0 +1,34 @@
+name: loop
+description: "LOOP, an open source music player with plugins."
+publish_to: 'none'
+version: 0.1.2+3
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  audio_service: ^0.18.19
+  audio_session: ^0.2.4
+  cached_network_image: ^4.0.7
+  crypto: ^3.0.8
+  ffi: ^2.2.0
+  file_picker: ^13.4.1
+  flutter:
+    sdk: flutter
+  http: ^1.6.0
+  just_audio: ^0.10.6
+  material_ui: ^1.1.0
+  open_filex: ^5.0.0
+  package_info_plus: ^10.2.2
+  path_provider: ^2.1.6
+  shared_preferences: ^2.5.6
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/repository.json

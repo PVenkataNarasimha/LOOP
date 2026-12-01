@@ -1,0 +1,128 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
+
+import 'models.dart';
+
+/// Liked songs, playlists, history and files, saved as one JSON document.
+class Library extends ChangeNotifier {
+  late final File _file;
+  late final Directory musicDir;
+  List<Track> liked = [], recent = [], local = [];
+  List<Playlist> playlists = [];
+  Timer? _timer;
+
+  Future<void> init() async {
+    final dir = await getApplicationSupportDirectory();
+    _file = File('${dir.path}/library.json');
+    musicDir = Directory('${dir.path}/music');
+    await musicDir.create(recursive: true);
+    if (!await _file.exists()) return;
+    try {
+      final j = jsonDecode(await _file.readAsString()) as Json;
+      List<Track> read(String k) => (j[k] as List? ?? [])
+          .map((t) => Track.fromJson((t as Map).cast<String, dynamic>()))
+          .toList();
+      liked = read('liked');
+      recent = read('recent');
+      local = read('local');
+      playlists = (j['playlists'] as List? ?? [])
+          .map((p) => Playlist.fromJson((p as Map).cast<String, dynamic>()))
+          .toList();
+    } catch (_) {
+      // Keep the unreadable file for recovery instead of overwriting it.
+      await _file.rename('${_file.path}.broken');
+    }
+  }
+
+  void _changed() {
+    notifyListeners();
+    _timer?.cancel();
+    _timer = Timer(const Duration(milliseconds: 400), _save);
+  }
+
+  Future<void> _save() async {
+    List<Json> out(List<Track> l) => l.map((t) => t.toJson()).toList();
+    final tmp = File('${_file.path}.tmp');
+    await tmp.writeAsString(jsonEncode({
+      'liked': out(liked),
+      'recent': out(recent),
+      'local': out(local),
+      'playlists': playlists.map((p) => p.toJson()).toList(),
+    }));
+    await tmp.rename(_file.path);
+  }
+
+  bool isLiked(Track t) => liked.any((x) => x.id == t.id);
+
+  void toggleLike(Track t) {
+    if (isLiked(t)) {
+      liked.removeWhere((x) => x.id == t.id);
+    } else {
+      liked.insert(0, t);
+    }
+    _changed();
+  }
+
+  void addRecent(Track t) {
+    recent.removeWhere((x) => x.id == t.id);
+    recent.insert(0, t);
+    if (recent.length > 60) recent.removeLast();
+    _changed();
+  }
+
+  Playlist create(String name) {
+    final p = Playlist(DateTime.now().microsecondsSinceEpoch.toString(), name, []);
+    playlists.insert(0, p);
+    _changed();
+    return p;
+  }
+
+  void add(Playlist p) {
+    playlists.insert(0, p);
+    _changed();
+  }
+
+  void addTo(Playlist p, Track t) {
+    if (!p.tracks.any((x) => x.id == t.id)) p.tracks.add(t);
+    _changed();
+  }
+
+  void removeFrom(Playlist p, Track t) {
+    p.tracks.removeWhere((x) => x.id == t.id);
+    _changed();
+  }
+
+  void delete(Playlist p) {
+    playlists.remove(p);
+    _changed();
+  }
+
+  /// Copies picked files into the app so they stay playable.
+  Future<void> addFile(String path, String name) async {
+    final safe = name.replaceAll(RegExp(r'[^\w.\- ]+', unicode: true), '_');
+    final dest = '${musicDir.path}/$safe';
+    await File(path).copy(dest);
+    final base = safe.replaceFirst(RegExp(r'\.[^.]+$'), '');
+    final parts = base.split(' - ');
+    local.removeWhere((t) => t.id == 'local::$dest');
+    local.insert(
+        0,
+        Track(
+          id: 'local::$dest',
+          title: parts.length > 1 ? parts.sublist(1).join(' - ') : base,
+          artist: parts.length > 1 ? parts.first : 'On this phone',
+        ));
+    _changed();
+  }
+
+  Future<void> removeFile(Track t) async {
+    local.removeWhere((x) => x.id == t.id);
+    _changed();
+    final f = File(t.id.substring('local::'.length));
+    if (await f.exists()) await f.delete();
+  }
+}

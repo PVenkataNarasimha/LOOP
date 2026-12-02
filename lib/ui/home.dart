@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/models.dart';
 import 'glass.dart';
+import 'logo.dart';
 import 'jam_page.dart';
 import 'screens.dart';
 import 'settings.dart';
@@ -64,7 +65,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _seed = library.recent
           .where((t) => plugins.loaded[t.source] == 'content-resolver')
           .firstOrNull;
-      _similar = _seed == null ? null : plugins.radio(_seed!);
+      _similar = _seed == null ? null : plugins.radio(_seed!, want: 15);
     });
     try {
       await _home;
@@ -84,7 +85,11 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (context, _) => ListView(
         padding: const EdgeInsets.only(bottom: bottomSpace),
         children: [
-          if (look.on('title')) screenTitle('LOOP'),
+          if (look.on('title'))
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 14, 20, 6),
+              child: Align(alignment: Alignment.centerLeft, child: LoopLogo(height: 52)),
+            ),
           _chips(),
           ListenableBuilder(
             listenable: updater,

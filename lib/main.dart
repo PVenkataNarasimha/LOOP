@@ -8,6 +8,7 @@ import 'core/player.dart';
 import 'core/plugins.dart';
 import 'ui/glass.dart';
 import 'ui/home.dart';
+import 'ui/logo.dart';
 import 'ui/nav_bar.dart';
 import 'ui/now_playing.dart';
 import 'ui/plugins_page.dart';
@@ -18,6 +19,11 @@ import 'ui/settings.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  runApp(LoopSplash(app: _boot()));
+}
+
+/// Starts everything while the splash writes the logo.
+Future<Widget> _boot() async {
   plugins = PluginManager();
   library = Library();
   await Future.wait([look.init(), library.init()]);
@@ -40,7 +46,7 @@ Future<void> main() async {
     startupError = 'Plugins could not start: $e';
   }
   updater.check();
-  runApp(LoopApp(startupError: startupError));
+  return LoopApp(startupError: startupError);
 }
 
 class LoopApp extends StatelessWidget {

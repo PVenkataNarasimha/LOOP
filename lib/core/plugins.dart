@@ -490,14 +490,53 @@ class PluginManager extends ChangeNotifier {
   }
 
   /// Songs similar to [t]; empty when the source has none.
-  Future<List<Track>> radio(Track t) async {
-    if (loaded[t.source] != 'content-resolver') return [];
-    final d = await _resolver(t.source, {
-      'GetRadioTracks': {'id': t.id, 'page_token': null},
-    }) as Map;
-    return (d['items'] as List)
-        .map((x) => Track.fromPlugin((x as Map).cast<String, dynamic>()))
-        .toList();
+  /// Similar songs. Reads further pages, then asks for songs similar to the
+  /// first finds, until there are [want] of them.
+  Future<List<Track>> radio(Track t, {int want = 30}) async {
+    final seen = {t.id};
+    final found = <Track>[];
+    void take(Object? items) {
+      for (final x in (items as List? ?? const [])) {
+        final track = Track.fromPlugin((x as Map).cast<String, dynamic>());
+        if (seen.add(track.id) && found.length < want) found.add(track);
+      }
+    }
+
+    Future<String?> page(Track seed, String? token) async {
+      if (loaded[seed.source] != 'content-resolver') return null;
+      final d = await _resolver(seed.source, {
+        'GetRadioTracks': {'id': seed.id, 'page_token': token},
+      }) as Map;
+      take(d['items']);
+      final next = d['next_page_token'];
+      return next is String && next.isNotEmpty ? next : null;
+    }
+
+    String? token = await page(t, null);
+    for (var i = 0; i < 4 && token != null && found.length < want; i++) {
+      try {
+        token = await page(t, token);
+      } catch (_) {
+        break;
+      }
+    }
+    for (var i = 0; i < found.length && i < 6 && found.length < want; i++) {
+      try {
+        await page(found[i], null);
+      } catch (_) {
+        // One bad seed should not stop the rest.
+      }
+    }
+    if (found.length < want && t.artist.isNotEmpty && loaded[t.source] == 'content-resolver') {
+      try {
+        for (final e in await search(t.artist, 'Track', source: t.source)) {
+          if (e.track case final track? when seen.add(track.id) && found.length < want) {
+            found.add(track);
+          }
+        }
+      } catch (_) {}
+    }
+    return found;
   }
 
   Future<({String url, Map<String, String> headers})> stream(Track t) async {

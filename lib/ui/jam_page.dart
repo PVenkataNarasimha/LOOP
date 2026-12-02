@@ -123,6 +123,21 @@ class _LanPageState extends State<LanPage> {
   List<Widget> _active(ColorScheme scheme) {
     final host = jam.role == JamRole.host;
     return [
+      Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: scheme.errorContainer,
+              foregroundColor: scheme.onErrorContainer,
+            ),
+            onPressed: jam.leave,
+            icon: Icon(host ? Icons.stop_circle_rounded : Icons.logout_rounded),
+            label: Text(host ? 'End LAN' : 'Leave LAN'),
+          ),
+        ),
+      ),
       _padded([
         if (host) ...[
           Text('Share this code', style: TextStyle(color: scheme.onSurfaceVariant)),
@@ -202,16 +217,6 @@ class _LanPageState extends State<LanPage> {
           else
             const QueueList(),
         ],
-      ),
-      Padding(
-        padding: const EdgeInsets.only(top: 4),
-        child: SizedBox(
-          width: double.infinity,
-          child: FilledButton.tonal(
-            onPressed: jam.leave,
-            child: Text(host ? 'End LAN' : 'Leave LAN'),
-          ),
-        ),
       ),
     ];
   }

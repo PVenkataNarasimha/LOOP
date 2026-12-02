@@ -182,6 +182,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
       return;
     }
     list = list.map(_mine).toList();
+    _radio = false;
     _ordered = List.of(list);
     shuffled.value = false;
     tracks.value = List.of(list);
@@ -193,18 +194,41 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   Future<void> playWithRadio(Track t) async {
     await playAll([t]);
     if (_remote != null) return;
+    _radio = true;
     try {
       final more = await plugins.radio(t);
       // Songs added meanwhile stay ahead of the similar ones.
-      if (tracks.value.firstOrNull?.id == t.id && current.value?.id == t.id) {
-        final have = {for (final q in tracks.value) q.id};
-        final extra = more.where((m) => have.add(m.id)).map(_mine).toList();
-        tracks.value = [...tracks.value, ...extra];
-        _ordered = [..._ordered, ...extra];
-        _publish();
-      }
+      if (tracks.value.firstOrNull?.id == t.id && current.value?.id == t.id) _append(more);
     } catch (_) {
       // Radio is a bonus; the chosen song still plays.
+    }
+  }
+
+  /// True while the queue came from radio, so it keeps itself going.
+  bool _radio = false;
+  bool _extending = false;
+
+  void _append(List<Track> more) {
+    final have = {for (final q in tracks.value) q.id};
+    final extra = more.where((m) => have.add(m.id)).map(_mine).toList();
+    if (extra.isEmpty) return;
+    tracks.value = [...tracks.value, ...extra];
+    _ordered = [..._ordered, ...extra];
+    _publish();
+  }
+
+  /// Adds more similar songs when a radio queue is nearly finished.
+  Future<void> _keepGoing() async {
+    if (!_radio || _extending || _remote != null || repeat.value != Repeat.off) return;
+    if (index < tracks.value.length - 3) return;
+    _extending = true;
+    try {
+      final seed = tracks.value.last;
+      _append(await plugins.radio(seed, want: 20));
+    } catch (_) {
+      // Try again at the next song.
+    } finally {
+      _extending = false;
     }
   }
 
@@ -319,6 +343,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
       _failures = 0;
       library.addRecent(t);
       if (autoplay) unawaited(_audio.play());
+      unawaited(_keepGoing());
     } catch (e) {
       if (gen != _generation || e is PlayerInterruptedException) return;
       resolving.value = false;

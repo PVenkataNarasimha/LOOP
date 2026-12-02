@@ -11,6 +11,7 @@ import 'look.dart';
 import 'search.dart';
 import 'settings.dart';
 import 'sleep.dart';
+import 'visualizer.dart';
 
 /// Floating pill player shown above the navigation bar.
 class PillPlayer extends StatelessWidget {
@@ -199,6 +200,7 @@ class _NowPlayingState extends State<NowPlaying> {
                         child: Column(
                           children: [
                             _topBar(t),
+                            if (look.on('visualizer')) _bars,
                             Expanded(
                               child: Center(child: SingleChildScrollView(child: _panel(t))),
                             ),
@@ -212,6 +214,7 @@ class _NowPlayingState extends State<NowPlaying> {
                   children: [
                     _topBar(t),
                     Expanded(child: _stage(t)),
+                    if (look.on('visualizer') && !_lyrics) _bars,
                     _panel(t),
                   ],
                 );
@@ -222,6 +225,11 @@ class _NowPlayingState extends State<NowPlaying> {
       ),
     );
   }
+
+  static const _bars = Padding(
+    padding: EdgeInsets.symmetric(horizontal: 28),
+    child: SpectrumBars(height: 48),
+  );
 
   Widget _topBar(Track t) => GestureDetector(
     behavior: HitTestBehavior.opaque,
@@ -595,8 +603,11 @@ class _StageCoverState extends State<StageCover> with SingleTickerProviderStateM
 // ---- Lyrics ------------------------------------------------------------------
 
 class LyricsView extends StatefulWidget {
-  const LyricsView(this.track, {super.key});
+  const LyricsView(this.track, {super.key, this.full = false});
   final Track track;
+
+  /// True on the full-screen lyrics page.
+  final bool full;
   @override
   State<LyricsView> createState() => _LyricsViewState();
 }
@@ -627,7 +638,7 @@ class _LyricsViewState extends State<LyricsView> {
   void _tick(Duration p) {
     final song = _song;
     if (song == null || !song.synced || !mounted) return;
-    _ms = p.inMilliseconds;
+    _ms = p.inMilliseconds + _offset;
     final i = activeLine(song.lines, _ms + 150);
     final changed = i != _active;
     if (changed || (i >= 0 && song.lines[i].words.isNotEmpty)) setState(() => _active = i);
@@ -682,7 +693,7 @@ class _LyricsViewState extends State<LyricsView> {
           _song = song;
           _keys = List.generate(song.lines.length, (_) => GlobalKey());
         }
-        return ShaderMask(
+        final lines = ShaderMask(
           blendMode: BlendMode.dstIn,
           shaderCallback: (r) => const LinearGradient(
             begin: Alignment.topCenter,
@@ -704,7 +715,65 @@ class _LyricsViewState extends State<LyricsView> {
             ),
           ),
         );
+        return Stack(
+          children: [
+            Positioned.fill(child: lines),
+            Positioned(right: 8, bottom: 4, child: _syncBar()),
+          ],
+        );
       },
+    );
+  }
+
+  int get _offset => library.lyricOffset(widget.track.id);
+
+  void _nudge(int ms) {
+    library.setLyricOffset(widget.track.id, ms == 0 ? 0 : _offset + ms);
+    _touched = DateTime(0);
+    _tick(player.position);
+    setState(() {});
+  }
+
+  /// Moves the lyrics earlier or later when they are out of step with the song.
+  Widget _syncBar() {
+    final scheme = Theme.of(context).colorScheme;
+    final off = _offset;
+    final label = off == 0
+        ? 'In sync'
+        : '${off > 0 ? 'Earlier' : 'Later'} ${(off.abs() / 1000).toStringAsFixed(2)}s';
+    return Material(
+      color: scheme.surface.withValues(alpha: 0.55),
+      shape: const StadiumBorder(),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            tooltip: 'Lyrics later',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.remove_rounded),
+            onPressed: () => _nudge(-250),
+          ),
+          GestureDetector(
+            onTap: off == 0 ? null : () => _nudge(0),
+            child: Text(label, style: const TextStyle(fontSize: 12)),
+          ),
+          IconButton(
+            tooltip: 'Lyrics earlier',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.add_rounded),
+            onPressed: () => _nudge(250),
+          ),
+          if (!widget.full)
+            IconButton(
+              tooltip: 'Full screen',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.fullscreen_rounded),
+              onPressed: () =>
+                  Navigator.of(context)
+                      .push(MaterialPageRoute<void>(builder: (_) => const FullLyrics())),
+            ),
+        ],
+      ),
     );
   }
 
@@ -773,4 +842,51 @@ class _LyricsViewState extends State<LyricsView> {
       ),
     );
   }
+}
+
+/// Lyrics filling the screen, following whatever song is playing.
+class FullLyrics extends StatelessWidget {
+  const FullLyrics({super.key});
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: Stack(
+      children: [
+        const Positioned.fill(child: ArtBackdrop()),
+        SafeArea(
+          child: ValueListenableBuilder(
+            valueListenable: player.current,
+            builder: (context, t, _) => Column(
+              children: [
+                Row(
+                  children: [
+                    IconButton(
+                      tooltip: 'Close',
+                      icon: const Icon(Icons.fullscreen_exit_rounded),
+                      onPressed: () => Navigator.pop(context),
+                    ),
+                    Expanded(
+                      child: Text(
+                        t == null ? '' : '${t.title}  ·  ${t.artist}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    const PlayButton(size: 44),
+                    const SizedBox(width: 8),
+                  ],
+                ),
+                Expanded(
+                  child: t == null
+                      ? const SizedBox.shrink()
+                      : LyricsView(t, key: ValueKey('full${t.id}'), full: true),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 }

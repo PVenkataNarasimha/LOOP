@@ -5,7 +5,9 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use reqwest::header::{HeaderName, HeaderValue, USER_AGENT};
-use reqwest::Method;
+use reqwest::{redirect, Method};
+
+use super::sandbox::{check_url, MAX_RESPONSE};
 
 const PLUGIN_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
 const PLUGIN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -17,6 +19,16 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .pool_idle_timeout(Duration::from_secs(60))
         .pool_max_idle_per_host(4)
         .tcp_keepalive(Duration::from_secs(60))
+        // A redirect may not lead a plugin somewhere it could not go directly.
+        .redirect(redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                attempt.error("too many redirects")
+            } else if let Err(e) = check_url(attempt.url()) {
+                attempt.error(e)
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
         .expect("TLS backend is compiled in")
 });
@@ -54,9 +66,9 @@ async fn send(request: &Request) -> Result<Response, String> {
         .map(|s| Duration::from_secs(u64::from(s)).min(PLUGIN_TIMEOUT))
         .unwrap_or(PLUGIN_TIMEOUT);
 
-    let mut builder = CLIENT
-        .request(request.method.clone(), &request.url)
-        .timeout(timeout);
+    let url = reqwest::Url::parse(&request.url).map_err(|e| e.to_string())?;
+    check_url(&url)?;
+    let mut builder = CLIENT.request(request.method.clone(), url).timeout(timeout);
     let mut has_agent = false;
     for (name, value) in &request.headers {
         let name = HeaderName::from_bytes(name.as_bytes()).map_err(|e| e.to_string())?;
@@ -71,14 +83,23 @@ async fn send(request: &Request) -> Result<Response, String> {
         builder = builder.body(body.clone());
     }
 
-    let response = builder.send().await.map_err(|e| e.to_string())?;
+    let mut response = builder.send().await.map_err(|e| e.to_string())?;
     let status = response.status().as_u16();
     let headers = response
         .headers()
         .iter()
         .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap_or("").to_owned()))
         .collect();
-    let body = response.bytes().await.map_err(|e| e.to_string())?.into();
+    if response.content_length().unwrap_or(0) > MAX_RESPONSE as u64 {
+        return Err("Response too large for a plugin".into());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if body.len() + chunk.len() > MAX_RESPONSE {
+            return Err("Response too large for a plugin".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
     Ok(Response {
         status,
         headers,

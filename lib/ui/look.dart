@@ -57,6 +57,8 @@ class Look extends ChangeNotifier {
     'next': true,
     'fade': false,
     'dimLyrics': true,
+    'artColors': true,
+    'visualizer': false,
   };
 
   /// Allowed range for each number.

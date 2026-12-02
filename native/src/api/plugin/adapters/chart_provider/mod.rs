@@ -84,8 +84,7 @@ impl bindgen::UtilsHost for ChartProviderHostImpl {
     }
 
     fn storage_set(&mut self, key: String, value: String) -> bool {
-        self.storage.insert(key, value);
-        true
+        crate::utils::sandbox::store(&mut self.storage, key, value)
     }
 }
 

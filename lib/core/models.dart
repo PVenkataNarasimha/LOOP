@@ -246,17 +246,30 @@ class SongLyrics {
 
 final _stamp = RegExp(r'\[(\d+):(\d{1,2})(?:[.:](\d{1,3}))?\]');
 
+/// A word stamp in "enhanced" LRC: <mm:ss.xx>word
+final _wordStamp = RegExp(r'<(\d+):(\d{1,2})(?:[.:](\d{1,3}))?>');
+
+int _stampMs(Match m) =>
+    int.parse(m[1]!) * 60000 + int.parse(m[2]!) * 1000 + int.parse((m[3] ?? '0').padRight(3, '0'));
+
 List<LyricLine> parseLrc(String text) {
   final out = <LyricLine>[];
   for (final row in text.split('\n')) {
     final stamps = _stamp.allMatches(row).toList();
     if (stamps.isEmpty) continue;
-    final content = row.replaceAll(_stamp, '').trim();
+    final body = row.replaceAll(_stamp, '');
+    // Word timings are used only when the file has them; they are never guessed.
+    final words = <LyricWord>[];
+    final marks = _wordStamp.allMatches(body).toList();
+    for (var i = 0; i < marks.length; i++) {
+      final end = i + 1 < marks.length ? marks[i + 1].start : body.length;
+      final w = body.substring(marks[i].end, end);
+      if (w.trim().isNotEmpty) words.add(LyricWord(_stampMs(marks[i]), w));
+    }
+    final content = body.replaceAll(_wordStamp, '').replaceAll(RegExp(r'\s+'), ' ').trim();
     for (final m in stamps) {
-      final frac = (m[3] ?? '0').padRight(3, '0');
-      out.add(
-        LyricLine(int.parse(m[1]!) * 60000 + int.parse(m[2]!) * 1000 + int.parse(frac), content),
-      );
+      // A line repeated under several stamps has word timings for one of them only.
+      out.add(LyricLine(_stampMs(m), content, stamps.length == 1 ? words : const []));
     }
   }
   out.sort((a, b) => a.startMs.compareTo(b.startMs));

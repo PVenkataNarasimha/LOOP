@@ -92,6 +92,8 @@ class LookPage extends StatelessWidget {
     LookSection.playing => [
       _choice('Cover', CoverShape.values, look.cover, (v) => look.set(cover: v)),
       _slider('Cover size', 'cover', 0.6, 1),
+      _switch('Colours from album art', 'artColors'),
+      _switch('Visualizer (asks to read the sound LOOP plays)', 'visualizer'),
     ],
     LookSection.lyrics => [
       _choice('Position', LyricsAlign.values, look.lyricsAlign, (v) => look.set(lyricsAlign: v)),

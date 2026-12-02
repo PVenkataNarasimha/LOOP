@@ -2,6 +2,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'core/equalizer.dart';
 import 'core/jam.dart';
 import 'core/library.dart';
 import 'core/player.dart';
@@ -36,6 +37,8 @@ Future<Widget> _boot() async {
     ),
   );
   await player.setup();
+  equalizer = EqualizerSettings(player.equalizer);
+  await equalizer.init();
   jam = Jam(player);
   player.leaveLan = jam.leave;
   player.current.addListener(() => updateAccent(player.current.value?.art));
@@ -53,7 +56,7 @@ class LoopApp extends StatelessWidget {
   const LoopApp({super.key, this.startupError});
   final String? startupError;
 
-  Color get _seed => look.accent == null ? accentSeed.value : Color(look.accent!);
+  Color get _seed => look.accent == null ? artAccent : Color(look.accent!);
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(

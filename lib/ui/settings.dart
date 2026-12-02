@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'backup_page.dart';
 import 'customize.dart';
+import 'equalizer_page.dart';
 import 'glass.dart';
 import 'jam_page.dart';
 import 'plugins_page.dart';
@@ -234,6 +235,21 @@ class PlaybackPage extends StatelessWidget {
       return SettingsPage(
         title: 'Playback',
         children: [
+          screenHeading('Sound'),
+          SettingsGroup(
+            children: [
+              ListenableBuilder(
+                listenable: equalizer,
+                builder: (context, _) => ListTile(
+                  leading: const Icon(Icons.equalizer_rounded),
+                  title: const Text('Equalizer'),
+                  subtitle: Text(!equalizer.enabled ? 'Off' : (equalizer.preset ?? 'Custom')),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => pushPage(context, const EqualizerPage()),
+                ),
+              ),
+            ],
+          ),
           screenHeading('Home source'),
           if (sources.isEmpty)
             const Message('Install a music source in Plugins.')

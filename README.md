@@ -1,42 +1,117 @@
 # LOOP
 
 An open source Android music player with a glass interface, synced lyrics and
-WebAssembly plugins. Built with Flutter and Rust.
+sandboxed WebAssembly plugins. Built with Flutter and Rust.
 
-- Music sources, charts, lyrics and importers come from third-party `.bex`
-  plugins that you install inside the app. No plugins are included here.
-- Plays your own audio files, with playlists, liked songs and a queue.
-- Checks GitHub Releases for updates and installs them from inside the app.
+LOOP is not affiliated with any music service. Music sources, charts, lyrics
+and importers come from third-party `.bex` plugins that you choose to install;
+none are included here. You are responsible for using plugins in line with the
+terms of the services they connect to.
 
-LOOP is not affiliated with any music service. You are responsible for using
-plugins in line with the terms of the services they connect to.
+## Features
+
+**Playback**
+- Background playback through an Android foreground media service, with a
+  media notification and lock-screen, headset and Bluetooth controls
+- Pauses when headphones are unplugged and for calls or other apps' sound
+- Queue, shuffle, repeat, and radio that keeps itself going from a song
+- The queue and position are restored when LOOP is reopened
+- Sleep timer: after a set time or at the end of the song
+- Equalizer using Android's built-in effect: per-band gains, built-in presets
+  (Flat, Bass boost, Treble boost, Vocal, Loudness) and your own presets
+- Optional spectrum visualizer (off by default)
+
+**Library**
+- Your own audio files, liked songs and playlists; import playlists from links
+- Songs, Albums, Artists, Recently played and Most played, with filter and sort
+- LOOP Wrapped: listening time, top songs, artists and albums, and monthly
+  listening, counted on the phone only
+- Backup and restore
+
+**Now Playing and lyrics**
+- Large artwork with colours taken from it (can be turned off)
+- Synced lyrics that follow the song, with word-by-word highlighting when the
+  lyrics have word timings (from a plugin, or enhanced LRC `<mm:ss.xx>` stamps)
+- Timing adjustment per song, and full-screen lyrics
+
+**Plugins**
+- Install from plugin repositories or from a `.bex` file; updates, versions,
+  on/off switch, error messages and a log of recent activity per plugin
+- Checksums are verified for plugins published as GitHub release files
+
+**Other**
+- LAN listening sessions, themes and layout customization
+- Checks GitHub Releases for updates and installs them from inside the app,
+  after verifying size and SHA-256; Android then checks the signature
+
+## Installing
+Download the APK from the
+[latest release](https://github.com/PVenkataNarasimha/LOOP/releases/latest)
+and open it on an arm64 Android phone (Android 7 or newer). Later updates are
+offered inside LOOP under Settings.
 
 ## Building
-You need Flutter, JDK 17, Rust with the `aarch64-linux-android` target, and the
-Android SDK and NDK on `PATH`. The scripts find the app from their own folder;
-set `LOOP_ENV` to a shell script that sets up those tools if they are not
-already on `PATH` (by default `../tools/env.sh` next to the app is used when it
-exists).
+You need Flutter (stable), JDK 17, Rust with the `aarch64-linux-android`
+target, and the Android SDK and NDK. The scripts find the app from their own
+folder; set `LOOP_ENV` to a shell script that puts those tools on `PATH` if they
+are not there already (by default `../tools/env.sh` beside the app is used when
+it exists).
 
-1. `scripts/build-native.sh` builds the plugin host for arm64 Android.
-   `native/.cargo/config.toml` holds the NDK linker path for the author's
-   machine; change it to match your NDK.
+1. `scripts/build-native.sh` builds the plugin host (`native/`) for arm64 and
+   copies it into `android/app/src/main/jniLibs`. `native/.cargo/config.toml`
+   holds the NDK linker path for the author's machine; change it to your NDK.
 2. `scripts/build-apk.sh` (or `scripts/build-apk.ps1` on Windows, which also
-   stops the build if drive C: runs low on space) builds the APK.
+   stops the build if drive C: runs low on space) builds
+   `build/app/outputs/flutter-apk/app-release.apk`.
 
 Release builds are signed with the key described by `LOOP_KEY_PROPERTIES`
-(default `../../keys/key.properties` beside the repository). Without it, the
+(default `../../keys/key.properties` beside the repository). Without it the
 debug key is used, and such an APK cannot update an installed release.
 
-## Background playback
-LOOP plays through an Android foreground service (`audio_service`) with a
-media notification and lock-screen controls. Between songs, while the next
-link is fetched, the service stays in the foreground and keeps its wake lock;
-streams also hold a Wi-Fi lock. If music still stops on a locked phone, check
-the phone's own battery settings for LOOP (some makers stop background apps
-regardless of Android's rules): set LOOP's battery use to "Unrestricted".
+### Development
+- `flutter test` runs the Dart tests; `cargo test` in `native/` the Rust ones.
+- `dart format lib test` (the width is set to 100 in `analysis_options.yaml`)
+  and `flutter analyze` before sending changes.
+
+## Architecture
+```
+lib/
+  main.dart            start-up: library, player service, plugins, updater
+  core/
+    player.dart        LoopPlayer: the one audio player (just_audio) and the
+                       audio_service handler behind the notification
+    library.dart       liked songs, playlists, history, play counts (JSON file)
+    plugins.dart       plugin manager; calls the Rust host on a background isolate
+    equalizer.dart     equalizer settings applied to the player
+    jam.dart           LAN listening sessions
+    updater.dart       GitHub Releases check, download and verification
+  ui/                  screens; state is ChangeNotifier/ValueNotifier based
+native/                Rust plugin host (WebAssembly components via wasmi)
+android/               manifest, MainActivity (updates, Wi-Fi lock, visualizer)
+```
+Plugin calls go Dart → FFI (`loop_call`, JSON in and out) → Rust host →
+WebAssembly. See [docs/PLUGINS.md](docs/PLUGINS.md).
+
+## Troubleshooting
+- **Music stops on a locked phone.** LOOP keeps a foreground service and wake
+  lock while playing. Some phone makers stop background apps regardless: set
+  LOOP's battery use to "Unrestricted" in Android's app settings.
+- **No equalizer bands.** Android creates the equalizer with the player; play
+  a song first.
+- **The visualizer asks for the microphone.** Android guards reading any audio
+  output with that permission. LOOP only reads its own sound, only while the
+  visualizer is on screen. It is off by default.
+- **An update will not install.** It must be signed with the same key as the
+  installed app; builds signed with a debug key cannot update a release.
+- **A plugin fails.** Open it under Settings → Plugins to see its error and
+  recent activity, turn it off, or update it.
+
+## Contributing
+Issues and pull requests are welcome. Keep changes focused, match the existing
+style, add tests for logic in `lib/core` and `native/`, and describe how you
+checked the change on a phone when it touches playback.
 
 ## Licence
-GPL-2.0. The plugin host is derived from
+GPL-2.0 (see [LICENSE](LICENSE)). The plugin host is derived from
 [BloomeeTunes](https://github.com/HemantKArya/BloomeeTunes); see
 [native/NOTICE.md](native/NOTICE.md).

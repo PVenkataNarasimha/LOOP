@@ -699,6 +699,7 @@ dependencies = [
  "tar",
  "tokio",
  "tracing",
+ "url",
  "waclay",
  "wasm_runtime_layer",
  "wasmi_runtime_layer",

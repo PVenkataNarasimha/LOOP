@@ -19,6 +19,12 @@ class Library extends ChangeNotifier {
 
   /// How often each song was started, by track id. Kept on this phone only.
   Map<String, PlayCount> plays = {};
+
+  /// Milliseconds listened in each month, keyed "2026-12".
+  Map<String, int> months = {};
+
+  /// Lyrics timing corrections chosen by the user, by track id.
+  Map<String, int> lyricOffsets = {};
   Timer? _timer;
 
   Future<void> init() async {
@@ -44,6 +50,12 @@ class Library extends ChangeNotifier {
       playlists = (j['playlists'] as List? ?? [])
           .map((p) => Playlist.fromJson((p as Map).cast<String, dynamic>()))
           .toList();
+      Map<String, int> ints(String k) => {
+        for (final e in ((j[k] as Map?) ?? const {}).entries)
+          if (e.value is int) '${e.key}': e.value as int,
+      };
+      months = ints('months');
+      lyricOffsets = ints('lyricOffsets');
     } catch (_) {
       // Keep the unreadable file for recovery instead of overwriting it.
       await _file.rename('${_file.path}.broken');
@@ -67,6 +79,8 @@ class Library extends ChangeNotifier {
         'queries': queries,
         'local': out(local),
         'plays': [for (final c in plays.values) c.toJson()],
+        'months': months,
+        'lyricOffsets': lyricOffsets,
         'playlists': playlists.map((p) => p.toJson()).toList(),
       }),
     );
@@ -89,6 +103,24 @@ class Library extends ChangeNotifier {
     recent.insert(0, t);
     if (recent.length > 60) recent.removeLast();
     countPlay(plays, t, DateTime.now());
+    _changed();
+  }
+
+  /// Adds time spent listening to [t]; only time with sound playing counts.
+  void addListened(Track t, Duration d, DateTime when) {
+    if (d <= Duration.zero || d > const Duration(hours: 6)) return;
+    addListenTime(plays, months, t, d.inMilliseconds, when);
+    _changed();
+  }
+
+  int lyricOffset(String trackId) => lyricOffsets[trackId] ?? 0;
+
+  void setLyricOffset(String trackId, int ms) {
+    if (ms == 0) {
+      lyricOffsets.remove(trackId);
+    } else {
+      lyricOffsets[trackId] = ms.clamp(-30000, 30000);
+    }
     _changed();
   }
 
@@ -223,10 +255,13 @@ class Library extends ChangeNotifier {
 
 /// How often one song was played, and when it was last started.
 class PlayCount {
-  PlayCount(this.track, this.count, this.last);
+  PlayCount(this.track, this.count, this.last, [this.ms = 0]);
   final Track track;
   int count;
   DateTime last;
+
+  /// Time listened, in milliseconds.
+  int ms;
 
   static PlayCount? fromJson(Json j) {
     try {
@@ -234,13 +269,19 @@ class PlayCount {
         Track.fromJson((j['track'] as Map).cast<String, dynamic>()),
         j['count'] as int,
         DateTime.fromMillisecondsSinceEpoch(j['last'] as int),
+        j['ms'] as int? ?? 0,
       );
     } catch (_) {
       return null;
     }
   }
 
-  Json toJson() => {'track': track.toJson(), 'count': count, 'last': last.millisecondsSinceEpoch};
+  Json toJson() => {
+    'track': track.toJson(),
+    'count': count,
+    'last': last.millisecondsSinceEpoch,
+    'ms': ms,
+  };
 }
 
 /// The most songs whose counts are kept; the least recently played go first.
@@ -265,4 +306,53 @@ List<Track> topPlayed(Iterable<PlayCount> plays, {int take = 50}) {
   final list = plays.where((c) => c.count > 1).toList()
     ..sort((a, b) => b.count != a.count ? b.count - a.count : b.last.compareTo(a.last));
   return [for (final c in list.take(take)) c.track];
+}
+
+String monthKey(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}';
+
+void addListenTime(
+  Map<String, PlayCount> plays,
+  Map<String, int> months,
+  Track t,
+  int ms,
+  DateTime when,
+) {
+  final key = monthKey(when);
+  months[key] = (months[key] ?? 0) + ms;
+  final c = plays[t.id];
+  if (c != null) c.ms += ms;
+}
+
+/// A summary of listening, made from the counts kept on this phone.
+class Wrapped {
+  Wrapped(Iterable<PlayCount> plays, this.months) {
+    final list = plays.toList();
+    topSongs = (List.of(list)..sort((a, b) => b.count - a.count)).take(10).toList();
+    Map<String, int> by(String? Function(Track) key) {
+      final out = <String, int>{};
+      for (final c in list) {
+        final k = key(c.track)?.trim();
+        if (k != null && k.isNotEmpty) out[k] = (out[k] ?? 0) + c.count;
+      }
+      return out;
+    }
+
+    List<MapEntry<String, int>> top(Map<String, int> m) =>
+        (m.entries.toList()..sort((a, b) => b.value - a.value)).take(10).toList();
+    topArtists = top(by(mainArtist));
+    topAlbums = top(by((t) => t.album));
+    totalMs = months.values.fold(0, (a, b) => a + b);
+    totalPlays = list.fold(0, (a, c) => a + c.count);
+  }
+
+  final Map<String, int> months;
+  late final List<PlayCount> topSongs;
+  late final List<MapEntry<String, int>> topArtists, topAlbums;
+  late final int totalMs, totalPlays;
+
+  /// The last [n] months, oldest first, with time listened in each.
+  List<(String, int)> lastMonths(DateTime now, [int n = 12]) => [
+    for (var i = n - 1; i >= 0; i--)
+      if (monthKey(DateTime(now.year, now.month - i)) case final k) (k, months[k] ?? 0),
+  ];
 }

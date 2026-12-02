@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/plugin_repo.dart';
+import '../core/plugins.dart';
 import 'glass.dart';
 import 'home.dart';
 import 'screens.dart';
@@ -309,10 +310,18 @@ class PluginTile extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final error = plugins.errors[p.id];
     final has = plugins.installed.containsKey(p.id);
+    final off = plugins.disabled.contains(p.id);
+    final version = plugins.installed[p.id]?.version ?? p.version;
     return ListTile(
+      onTap: has ? () => glassSheet<void>(context, PluginDetails(p.id)) : null,
       title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w700)),
       subtitle: Text(
-        error ?? (p.description.isEmpty ? p.typeLabel : p.description),
+        error ??
+            [
+              if (off) 'Turned off',
+              'v$version',
+              p.description.isEmpty ? p.typeLabel : p.description,
+            ].join(' · '),
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
         style: error == null ? null : TextStyle(color: scheme.error),
@@ -346,4 +355,74 @@ class PluginTile extends StatelessWidget {
             ),
     );
   }
+}
+
+/// Version, on/off switch and recent log of one installed plugin.
+class PluginDetails extends StatelessWidget {
+  const PluginDetails(this.id, {super.key});
+  final String id;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: plugins,
+    builder: (context, _) {
+      final p = plugins.installed[id];
+      if (p == null) return const SizedBox.shrink();
+      final scheme = Theme.of(context).colorScheme;
+      final log = (plugins.logs[id] ?? const <PluginLog>[]).reversed.take(30).toList();
+      String two(int n) => n.toString().padLeft(2, '0');
+      String time(DateTime t) => '${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(p.name, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900)),
+            Text(
+              '${p.typeLabel} · version ${p.version}\n${p.id}',
+              style: TextStyle(color: scheme.onSurfaceVariant),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Turned on'),
+              subtitle: const Text(
+                'Runs sandboxed: no access to your files, only web requests to public '
+                'addresses and its own temporary storage.',
+              ),
+              value: !plugins.disabled.contains(id),
+              onChanged: (v) => plugins.setEnabled(id, v),
+            ),
+            if (plugins.errors[id] case final e?) Text(e, style: TextStyle(color: scheme.error)),
+            const SizedBox(height: 8),
+            const Text('Recent activity', style: TextStyle(fontWeight: FontWeight.w800)),
+            if (log.isEmpty)
+              const Padding(padding: EdgeInsets.all(8), child: Text('Nothing yet this session.')),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 260),
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final l in log)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: Text(
+                        '${time(l.at)}  ${l.what}'
+                        '${l.took == null ? '' : '  ${l.took!.inMilliseconds} ms'}'
+                        '${l.error == null ? '' : '\n    ${l.error}'}',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontFamily: 'monospace',
+                          color: l.error == null ? null : scheme.error,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
 }

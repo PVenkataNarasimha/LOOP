@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/equalizer.dart';
 import '../core/jam.dart';
 import '../core/library.dart';
 import '../core/models.dart';
@@ -19,6 +20,7 @@ late final PluginManager plugins;
 late final Library library;
 late final LoopPlayer player;
 late final Jam jam;
+late final EqualizerSettings equalizer;
 final updater = Updater();
 final look = Look();
 
@@ -26,6 +28,9 @@ final look = Look();
 
 const fallbackAccent = Color(0xFF4FC3B0);
 final accentSeed = ValueNotifier<Color>(fallbackAccent);
+
+/// The album-art colour, unless colours from art are turned off.
+Color get artAccent => look.on('artColors') ? accentSeed.value : fallbackAccent;
 
 ImageProvider? artProvider(String? url) {
   if (url == null || url.isEmpty) return null;
@@ -236,7 +241,7 @@ class _ArtBackdropState extends State<ArtBackdrop> with SingleTickerProviderStat
                     center: const Alignment(-0.6, -0.8),
                     radius: 1.3,
                     colors: [
-                      Color(look.accent ?? accentSeed.value.toARGB32()).withValues(alpha: 0.75),
+                      Color(look.accent ?? artAccent.toARGB32()).withValues(alpha: 0.75),
                       scheme.surface,
                     ],
                   ),

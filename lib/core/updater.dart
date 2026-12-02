@@ -96,7 +96,8 @@ class Updater extends ChangeNotifier {
       // A download that is already complete is used again.
       if (await _digest(file) != u.digest) {
         await _download(u, file);
-        if (await _digest(file) != u.digest) {
+        // An interrupted download is shorter than the release; it is never installed.
+        if (u.size > 0 && await file.length() != u.size || await _digest(file) != u.digest) {
           await file.delete();
           throw const FormatException('The download was damaged; please try again');
         }

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/models.dart';
 import 'glass.dart';
+import 'wrapped.dart';
 
 const bottomSpace = 168.0;
 
@@ -378,6 +379,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       'Most played',
                       library.mostPlayed.length,
                       () => _openList(context, 'Most played', () => library.mostPlayed, null),
+                    ),
+                    ListTile(
+                      leading: Icon(
+                        Icons.auto_awesome_rounded,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                      title: const Text(
+                        'LOOP Wrapped',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () =>
+                          Navigator.of(context)
+                              .push(MaterialPageRoute<void>(builder: (_) => const WrappedPage())),
                     ),
                   ],
                 ),

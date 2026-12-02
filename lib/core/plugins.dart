@@ -62,6 +62,19 @@ class PluginManager extends ChangeNotifier {
   final Map<String, String> errors = {};
   final Map<String, Map<String, String>> _digests = {}; // release -> file -> digest
 
+  /// Plugins the user turned off: installed, but not loaded.
+  final Set<String> disabled = {};
+
+  /// Recent loads, calls and errors of each plugin, newest last.
+  final Map<String, List<PluginLog>> logs = {};
+
+  void _log(String id, String what, {Duration? took, String? error}) {
+    final l = logs[id] ??= [];
+    l.add(PluginLog(DateTime.now(), what, took, error));
+    if (l.length > 60) l.removeAt(0);
+    if (error != null) debugPrint('LOOP plugin $id: $what failed: $error');
+  }
+
   /// Every plugin offered, where the first repository wins for a repeated id.
   List<PluginInfo> get catalogue {
     final seen = <String>{};
@@ -77,12 +90,13 @@ class PluginManager extends ChangeNotifier {
     _dir = Directory('${(await getApplicationSupportDirectory()).path}/plugins');
     await _dir.create(recursive: true);
     await _readRepos();
+    disabled.addAll(_prefs.getStringList('plugins.disabled') ?? const []);
     final found = await _native({'op': 'list', 'dir': _dir.path}) as List;
     await Future.wait(
       found.map((m) {
         final info = _fromManifest(m as Map);
         installed[info.id] = info;
-        return _load(info.id);
+        return disabled.contains(info.id) ? Future<void>.value() : _load(info.id);
       }),
     );
     _findUpdates();
@@ -99,14 +113,33 @@ class PluginManager extends ChangeNotifier {
   );
 
   Future<void> _load(String id) async {
+    final clock = Stopwatch()..start();
     try {
       final m = await _native({'op': 'load', 'id': id, 'dir': _dir.path}) as Map;
       loaded[id] = m['type'] as String;
       errors.remove(id);
+      _log(id, 'Loaded', took: clock.elapsed);
     } catch (e) {
       loaded.remove(id);
       errors[id] = '$e';
+      _log(id, 'Load', took: clock.elapsed, error: '$e');
     }
+  }
+
+  /// Turns a plugin off without removing it, or back on.
+  Future<void> setEnabled(String id, bool on) async {
+    if (on) {
+      disabled.remove(id);
+      await _load(id);
+    } else {
+      disabled.add(id);
+      loaded.remove(id);
+      errors.remove(id);
+      await _native({'op': 'unload', 'id': id});
+      _log(id, 'Turned off');
+    }
+    await _prefs.setStringList('plugins.disabled', disabled.toList());
+    notifyListeners();
   }
 
   List<String> ofType(String type) {
@@ -316,7 +349,8 @@ class PluginManager extends ChangeNotifier {
     installed[info.id] = info;
     await _prefs.setString('digest.${info.id}', digest);
     updates.remove(info.id);
-    await _load(info.id);
+    _log(info.id, 'Installed version ${info.version}');
+    if (!disabled.contains(info.id)) await _load(info.id);
     return info;
   }
 
@@ -356,6 +390,8 @@ class PluginManager extends ChangeNotifier {
     loaded.remove(id);
     errors.remove(id);
     updates.remove(id);
+    logs.remove(id);
+    if (disabled.remove(id)) await _prefs.setStringList('plugins.disabled', disabled.toList());
     await _prefs.remove('digest.$id');
     notifyListeners();
   }
@@ -363,12 +399,20 @@ class PluginManager extends ChangeNotifier {
   // ---- Calls --------------------------------------------------------------
 
   Future<dynamic> _call(String id, String kind, dynamic command) async {
-    final r = await _native({
-      'op': 'call',
-      'id': id,
-      'request': {kind: command},
-    }).timeout(const Duration(seconds: 45));
-    return r is Map ? r['data'] : null;
+    final what = command is Map && command.isNotEmpty ? '${command.keys.first}' : '$command';
+    final clock = Stopwatch()..start();
+    try {
+      final r = await _native({
+        'op': 'call',
+        'id': id,
+        'request': {kind: command},
+      }).timeout(const Duration(seconds: 45));
+      _log(id, what, took: clock.elapsed);
+      return r is Map ? r['data'] : null;
+    } catch (e) {
+      _log(id, what, took: clock.elapsed, error: e is TimeoutException ? 'Timed out' : '$e');
+      rethrow;
+    }
   }
 
   Future<dynamic> _resolver(String id, dynamic command) => _call(id, 'ContentResolver', command);
@@ -648,4 +692,13 @@ class PluginManager extends ChangeNotifier {
     }
     throw PluginException('No installed importer supports this link');
   }
+}
+
+/// One entry in a plugin's log.
+class PluginLog {
+  const PluginLog(this.at, this.what, this.took, this.error);
+  final DateTime at;
+  final String what;
+  final Duration? took;
+  final String? error;
 }

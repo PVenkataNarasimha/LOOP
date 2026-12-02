@@ -54,7 +54,11 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   LoopPlayer(this.plugins, this.library) {
     _audio.playbackEventStream.listen((_) => _publish(), onError: (Object e, _) => _onError(e));
     _audio.playingStream.listen((on) {
-      if (on) _starting = false;
+      _account();
+      if (on) {
+        _starting = false;
+        _startClock();
+      }
       _publish();
       _bump.value++;
     });
@@ -63,7 +67,10 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
     });
     // Keeps the saved position fresh in case Android ends the app while playing.
     Timer.periodic(const Duration(seconds: 30), (_) {
-      if (_audio.playing) _saveSoon();
+      if (!_audio.playing) return;
+      _saveSoon();
+      _account();
+      _startClock();
     });
   }
 
@@ -76,7 +83,36 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
 
   final PluginManager plugins;
   final Library library;
-  final _audio = AudioPlayer(useProxyForRequestHeaders: false);
+
+  /// Android's equalizer, applied to everything LOOP plays.
+  final equalizer = AndroidEqualizer();
+  late final _audio = AudioPlayer(
+    useProxyForRequestHeaders: false,
+    audioPipeline: AudioPipeline(androidAudioEffects: [equalizer]),
+  );
+
+  /// Android's id for LOOP's audio output, used by the visualizer.
+  Stream<int?> get audioSessionId => _audio.androidAudioSessionIdStream;
+
+  // ---- Listening time ---------------------------------------------------------
+
+  DateTime? _since;
+  Track? _sinceTrack;
+
+  /// Starts timing the song that is playing now.
+  void _startClock() {
+    if (!_audio.playing || !_loaded || _remote != null && _audio.volume == 0) return;
+    _since = DateTime.now();
+    _sinceTrack = current.value;
+  }
+
+  /// Adds the time since [_startClock] to the song's listening time.
+  void _account() {
+    final since = _since, t = _sinceTrack;
+    _since = null;
+    _sinceTrack = null;
+    if (since != null && t != null) library.addListened(t, DateTime.now().difference(since), since);
+  }
 
   final current = ValueNotifier<Track?>(null);
   final resolving = ValueNotifier<bool>(false);
@@ -431,6 +467,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
 
   Future<void> _start(int i, {Duration at = Duration.zero, bool autoplay = true}) async {
     if (i < 0 || i >= tracks.value.length) return;
+    _account();
     final gen = ++_generation;
     final t = tracks.value[i];
     index = i;

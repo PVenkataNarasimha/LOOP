@@ -167,6 +167,9 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   final notice = ValueNotifier<(int, String)>((0, ''));
   void _say(String text) => notice.value = (notice.value.$1 + 1, text);
 
+  /// Shows a short message on screen.
+  void say(String text) => _say(text);
+
   String? _localName;
   @override
   set localName(String? name) => _localName = name;
@@ -263,6 +266,13 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
         minPeriod: const Duration(milliseconds: 60),
         maxPeriod: const Duration(milliseconds: 120),
       )
+      .asBroadcastStream();
+
+  final Map<Duration, Stream<Duration>> _every = {};
+
+  /// Position about once per [period]; for small progress lines that need no more.
+  Stream<Duration> positionEvery(Duration period) => _every[period] ??= _audio
+      .createPositionStream(steps: 1000, minPeriod: period, maxPeriod: period)
       .asBroadcastStream();
 
   Future<void> setup() async {

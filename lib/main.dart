@@ -2,6 +2,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'core/diagnostics.dart';
 import 'core/equalizer.dart';
 import 'core/jam.dart';
 import 'core/library.dart';
@@ -10,12 +11,15 @@ import 'core/plugins.dart';
 import 'ui/glass.dart';
 import 'ui/home.dart';
 import 'ui/logo.dart';
+import 'ui/look.dart';
 import 'ui/nav_bar.dart';
 import 'ui/now_playing.dart';
 import 'ui/plugins_page.dart';
 import 'ui/screens.dart';
 import 'ui/search.dart';
 import 'ui/settings.dart';
+
+final _launch = Stopwatch()..start();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -28,6 +32,7 @@ Future<Widget> _boot() async {
   plugins = PluginManager();
   library = Library();
   await Future.wait([look.init(), library.init()]);
+  look.applyImageCache();
   player = await AudioService.init(
     builder: () => LoopPlayer(plugins, library),
     config: const AudioServiceConfig(
@@ -44,12 +49,42 @@ Future<Widget> _boot() async {
   player.current.addListener(() => updateAccent(player.current.value?.art));
   String? startupError;
   try {
-    await plugins.init();
+    // Only the list of plugins is read now; loading them waits until LOOP shows.
+    await plugins.prepare();
   } catch (e) {
     startupError = 'Plugins could not start: $e';
   }
-  updater.check();
+  if (look.perfUnset) await _suggestPerf();
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    perfStats.startup = _launch.elapsed;
+    if (startupError == null) {
+      plugins.loadAll().catchError((Object e) => player.say('Plugins could not start: $e'));
+    }
+    updater.check();
+  });
   return LoopApp(startupError: startupError);
+}
+
+/// Picks a performance mode for this phone the first time LOOP runs it.
+Future<void> _suggestPerf() async {
+  try {
+    final d = await const MethodChannel('loop/power').invokeMapMethod<String, Object>('device');
+    if (d == null) return;
+    final mode = suggestPerf(
+      lowRam: d['lowRam'] == true,
+      totalMb: d['totalMb'] as int? ?? 0,
+      cores: d['cores'] as int? ?? 0,
+    );
+    look.setPerf(mode);
+    if (mode != PerfMode.high) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) =>
+            player.say('${mode.label} mode suits this phone. Change it in Settings, Performance.'),
+      );
+    }
+  } catch (e) {
+    debugPrint('LOOP: could not read the phone details: $e');
+  }
 }
 
 class LoopApp extends StatelessWidget {
@@ -70,7 +105,10 @@ class LoopApp extends StatelessWidget {
       builder: (context, child) {
         final mq = MediaQuery.of(context);
         return MediaQuery(
-          data: mq.copyWith(textScaler: TextScaler.linear(mq.textScaler.scale(1) * look.n('text'))),
+          data: mq.copyWith(
+            textScaler: TextScaler.linear(mq.textScaler.scale(1) * look.n('text')),
+            disableAnimations: mq.disableAnimations || look.motion == Motion.off,
+          ),
           child: child!,
         );
       },
@@ -105,6 +143,8 @@ class _ShellState extends State<Shell> {
   void initState() {
     super.initState();
     player.notice.addListener(_notice);
+    // A message sent while LOOP was starting is shown once the screen is here.
+    if (player.notice.value.$1 > 0) WidgetsBinding.instance.addPostFrameCallback((_) => _notice());
     if (widget.startupError != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => toast(context, widget.startupError!));
     }

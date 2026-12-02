@@ -130,8 +130,24 @@ ThemeData loopTheme(Brightness b, Color seed) {
     brightness: b,
     fontFamily: look.fontFamily,
     scaffoldBackgroundColor: Colors.transparent,
-    splashFactory: InkSparkle.splashFactory,
+    // The sparkle ripple runs a shader; the plain one is enough when saving effort.
+    splashFactory: look.motion == Motion.full ? InkSparkle.splashFactory : InkRipple.splashFactory,
+    pageTransitionsTheme: look.motion == Motion.off
+        ? const PageTransitionsTheme(builders: {TargetPlatform.android: _NoTransition()})
+        : null,
   );
+}
+
+class _NoTransition extends PageTransitionsBuilder {
+  const _NoTransition();
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) => child;
 }
 
 // ---- Glass -----------------------------------------------------------------
@@ -183,7 +199,9 @@ class GlassBox extends StatelessWidget {
           child: Padding(padding: padding, child: child),
         );
         if (solid) return ClipRRect(borderRadius: r, child: body);
-        final sigma = (look.glass == Glass.clear ? 8.0 : 24.0) * look.n('blur');
+        // Blur is redone every frame that anything behind it changes, so it is
+        // the most expensive effect on slower phones; profiles scale it down.
+        final sigma = (look.glass == Glass.clear ? 8.0 : 24.0) * look.n('blur') * look.blurScale;
         if (sigma < 0.5) return ClipRRect(borderRadius: r, child: body);
         return ClipRRect(
           borderRadius: r,
@@ -222,7 +240,7 @@ class _ArtBackdropState extends State<ArtBackdrop> with SingleTickerProviderStat
       listenable: Listenable.merge([look, player.current, accentSeed]),
       builder: (context, _) {
         final scheme = Theme.of(context).colorScheme;
-        final move = look.backdrop == Backdrop.moving && !MediaQuery.disableAnimationsOf(context);
+        final move = look.movingBackdrop && !MediaQuery.disableAnimationsOf(context);
         final period = Duration(milliseconds: (48000 / look.n('motion')).round());
         if (_c.duration != period) {
           _c.duration = period;
@@ -248,7 +266,8 @@ class _ArtBackdropState extends State<ArtBackdrop> with SingleTickerProviderStat
                 ),
                 child: const SizedBox.expand(),
               )
-            : ImageFiltered(
+            : look.trueBlurBackdrop
+            ? ImageFiltered(
                 imageFilter: ui.ImageFilter.blur(sigmaX: 40, sigmaY: 40, tileMode: TileMode.mirror),
                 child: Image(
                   image: ResizeImage(art, width: 200),
@@ -258,6 +277,16 @@ class _ArtBackdropState extends State<ArtBackdrop> with SingleTickerProviderStat
                   gaplessPlayback: true,
                   errorBuilder: (_, _, _) => const SizedBox.expand(),
                 ),
+              )
+            // A 16-pixel image stretched with smoothing looks blurred and costs nothing.
+            : Image(
+                image: ResizeImage(art, width: 16),
+                fit: BoxFit.cover,
+                width: double.infinity,
+                height: double.infinity,
+                filterQuality: FilterQuality.medium,
+                gaplessPlayback: true,
+                errorBuilder: (_, _, _) => const SizedBox.expand(),
               );
         return Stack(
           fit: StackFit.expand,
@@ -309,7 +338,12 @@ class Cover extends StatelessWidget {
       child: Center(child: Icon(Icons.music_note_rounded, color: scheme.primary)),
     );
     final p = artProvider(url);
-    final px = size == null ? 800 : (size! * MediaQuery.devicePixelRatioOf(context)).round();
+    // Decoded no larger than shown: a list of covers then needs little memory.
+    final scale = look.art.scale;
+    final px = size == null
+        ? (900 * scale).round()
+        : (size! * MediaQuery.devicePixelRatioOf(context) * scale).round().clamp(48, 1200);
+    final fade = look.motion != Motion.off;
     final image = p == null
         ? empty
         : Image(
@@ -317,6 +351,19 @@ class Cover extends StatelessWidget {
             fit: BoxFit.cover,
             gaplessPlayback: true,
             errorBuilder: (_, _, _) => empty,
+            frameBuilder: (_, child, frame, sync) => sync || !fade
+                ? child
+                : Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      empty,
+                      AnimatedOpacity(
+                        opacity: frame == null ? 0 : 1,
+                        duration: const Duration(milliseconds: 220),
+                        child: child,
+                      ),
+                    ],
+                  ),
           );
     final box = SizedBox(
       width: size,

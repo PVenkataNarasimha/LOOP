@@ -1,6 +1,7 @@
 package dev.looplayer.loop
 
 import android.Manifest
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -46,11 +47,22 @@ class MainActivity : AudioServiceActivity() {
             }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "loop/power")
             .setMethodCallHandler { call, result ->
-                if (call.method == "wifiLock") {
-                    PlaybackLocks.wifi(app, call.arguments == true)
-                    result.success(null)
-                } else {
-                    result.notImplemented()
+                when (call.method) {
+                    "wifiLock" -> {
+                        PlaybackLocks.wifi(app, call.arguments == true)
+                        result.success(null)
+                    }
+                    "device" -> result.success(device(app))
+                    "appSettings" -> {
+                        app.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${app.packageName}"),
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
                 }
             }
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, "loop/visualizer/bands")
@@ -102,6 +114,17 @@ class MainActivity : AudioServiceActivity() {
 
     private companion object {
         const val MIC = 4107
+    }
+
+    /** Memory and processors, used to suggest a performance mode. */
+    private fun device(app: Context): Map<String, Any> {
+        val am = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        return mapOf(
+            "lowRam" to am.isLowRamDevice,
+            "totalMb" to (info.totalMem shr 20).toInt(),
+            "cores" to Runtime.getRuntime().availableProcessors(),
+        )
     }
 
     private fun install(app: Context, name: String): String {

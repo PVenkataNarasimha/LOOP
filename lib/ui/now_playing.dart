@@ -88,7 +88,7 @@ class PillPlayer extends StatelessWidget {
                     ),
                     if (look.on('progress'))
                       StreamBuilder(
-                        stream: player.positions,
+                        stream: player.positionEvery(look.progressPeriod),
                         builder: (_, _) {
                           final total = player.duration.inMilliseconds;
                           return Padding(
@@ -177,7 +177,6 @@ class NowPlaying extends StatefulWidget {
 
 class _NowPlayingState extends State<NowPlaying> {
   bool _lyrics = false;
-  double? _drag;
 
   @override
   Widget build(BuildContext context) {
@@ -200,7 +199,7 @@ class _NowPlayingState extends State<NowPlaying> {
                         child: Column(
                           children: [
                             _topBar(t),
-                            if (look.on('visualizer')) _bars,
+                            if (look.on('visualizer') && look.visualizerAllowed) _bars,
                             Expanded(
                               child: Center(child: SingleChildScrollView(child: _panel(t))),
                             ),
@@ -214,7 +213,7 @@ class _NowPlayingState extends State<NowPlaying> {
                   children: [
                     _topBar(t),
                     Expanded(child: _stage(t)),
-                    if (look.on('visualizer') && !_lyrics) _bars,
+                    if (look.on('visualizer') && look.visualizerAllowed && !_lyrics) _bars,
                     _panel(t),
                   ],
                 );
@@ -351,44 +350,7 @@ class _NowPlayingState extends State<NowPlaying> {
               _seekBar(scheme),
               _controls(scheme),
               const SizedBox(height: 6),
-              Row(
-                children: [
-                  PanelButton(
-                    icon: _lyrics ? Icons.album_rounded : Icons.lyrics_rounded,
-                    label: _lyrics ? 'Cover' : 'Lyrics',
-                    onTap: () => setState(() => _lyrics = !_lyrics),
-                  ),
-                  PanelButton(
-                    icon: Icons.queue_music_rounded,
-                    label: 'Queue',
-                    onTap: () => showQueue(context),
-                  ),
-                  SleepCountdown(
-                    builder: (context, left) => PanelButton(
-                      icon: Icons.bedtime_rounded,
-                      label: sleepLabel(left, 'Sleep'),
-                      active: sleepOn,
-                      onTap: () => openSleep(context),
-                    ),
-                  ),
-                  PanelButton(
-                    icon: Icons.tune_rounded,
-                    label: 'Playback',
-                    onTap: () =>
-                        Navigator.of(context)
-                            .push(MaterialPageRoute<void>(builder: (_) => const PlaybackPage())),
-                  ),
-                  ListenableBuilder(
-                    listenable: jam,
-                    builder: (context, _) => PanelButton(
-                      icon: Icons.groups_rounded,
-                      label: jam.role == JamRole.none ? 'LAN' : 'LAN (${jam.members.length})',
-                      active: jam.role != JamRole.none,
-                      onTap: () => openJam(context),
-                    ),
-                  ),
-                ],
-              ),
+              _actions(),
             ],
           ),
         ),
@@ -396,77 +358,280 @@ class _NowPlayingState extends State<NowPlaying> {
     );
   }
 
-  Widget _seekBar(ColorScheme scheme) => StreamBuilder(
-    stream: player.positions,
-    builder: (_, _) {
-      final total = player.duration.inMilliseconds.toDouble();
-      final at = (_drag ?? player.position.inMilliseconds.toDouble())
-          .clamp(0, total == 0 ? 1 : total)
-          .toDouble();
-      return Column(
-        children: [
-          Slider(
-            value: at,
-            max: total == 0 ? 1 : total,
-            semanticFormatterCallback: (v) => clock(Duration(milliseconds: v.round())),
-            onChanged: total == 0 ? null : (v) => setState(() => _drag = v),
-            onChangeEnd: (v) {
-              player.seek(Duration(milliseconds: v.round()));
-              setState(() => _drag = null);
-            },
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                for (final ms in [at, total])
-                  Text(
-                    clock(Duration(milliseconds: ms.round())),
-                    style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-                  ),
-              ],
+  /// Kept apart from the screen's state, so dragging redraws only the bar.
+  final _drag = ValueNotifier<double?>(null);
+
+  @override
+  void dispose() {
+    _drag.dispose();
+    super.dispose();
+  }
+
+  Widget _seekBar(ColorScheme scheme) => RepaintBoundary(
+    child: ValueListenableBuilder(
+      valueListenable: _drag,
+      builder: (_, drag, _) => StreamBuilder(
+        stream: player.positions,
+        builder: (_, _) {
+          final total = player.duration.inMilliseconds.toDouble();
+          final at = (drag ?? player.position.inMilliseconds.toDouble())
+              .clamp(0, total == 0 ? 1 : total)
+              .toDouble();
+          return Column(
+            children: [
+              Slider(
+                value: at,
+                max: total == 0 ? 1 : total,
+                semanticFormatterCallback: (v) => clock(Duration(milliseconds: v.round())),
+                onChanged: total == 0 ? null : (v) => _drag.value = v,
+                onChangeEnd: (v) {
+                  player.seek(Duration(milliseconds: v.round()));
+                  _drag.value = null;
+                },
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    for (final ms in [at, total])
+                      Text(
+                        clock(Duration(milliseconds: ms.round())),
+                        style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+
+  /// Previous, play and next lead; shuffle and repeat sit quietly at the edges.
+  Widget _controls(ColorScheme scheme) => LayoutBuilder(
+    builder: (context, box) {
+      final w = box.maxWidth;
+      final play = (w * 0.22).clamp(60.0, 80.0);
+      final skip = (w * 0.11).clamp(32.0, 42.0);
+      Widget quiet(String tip, IconData icon, bool on, VoidCallback tap) => IconButton(
+        tooltip: tip,
+        iconSize: 22,
+        isSelected: on,
+        // 48 dp keeps them easy to hit although they look small.
+        constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+        icon: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: on ? scheme.primary : scheme.onSurfaceVariant),
+            const SizedBox(height: 2),
+            CircleAvatar(radius: 2, backgroundColor: on ? scheme.primary : Colors.transparent),
+          ],
+        ),
+        onPressed: tap,
+      );
+      return ListenableBuilder(
+        listenable: Listenable.merge([player.repeat, player.shuffled]),
+        builder: (_, _) => Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            quiet(
+              player.shuffled.value ? 'Shuffle on' : 'Shuffle off',
+              Icons.shuffle_rounded,
+              player.shuffled.value,
+              player.toggleShuffle,
             ),
-          ),
-        ],
+            IconButton(
+              tooltip: 'Previous',
+              iconSize: skip,
+              icon: const Icon(Icons.skip_previous_rounded),
+              onPressed: player.skipToPrevious,
+            ),
+            PlayButton(size: play),
+            IconButton(
+              tooltip: 'Next',
+              iconSize: skip,
+              icon: const Icon(Icons.skip_next_rounded),
+              onPressed: player.skipToNext,
+            ),
+            quiet(
+              'Repeat ${player.repeat.value.name}',
+              player.repeat.value == Repeat.one ? Icons.repeat_one_rounded : Icons.repeat_rounded,
+              player.repeat.value != Repeat.off,
+              player.cycleRepeat,
+            ),
+          ],
+        ),
       );
     },
   );
 
-  Widget _controls(ColorScheme scheme) => ListenableBuilder(
-    listenable: Listenable.merge([player.repeat, player.shuffled]),
-    builder: (_, _) => Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        IconButton(
-          tooltip: player.shuffled.value ? 'Shuffle on' : 'Shuffle off',
-          icon: Icon(Icons.shuffle_rounded, color: player.shuffled.value ? scheme.primary : null),
-          onPressed: player.toggleShuffle,
+  /// Lyrics and queue, used often, plus everything else behind More.
+  Widget _actions() => Row(
+    children: [
+      Expanded(
+        child: ActionPill(
+          icon: _lyrics ? Icons.album_rounded : Icons.lyrics_rounded,
+          label: _lyrics ? 'Cover' : 'Lyrics',
+          active: _lyrics,
+          onTap: () => setState(() => _lyrics = !_lyrics),
         ),
-        IconButton(
-          tooltip: 'Previous',
-          iconSize: 38,
-          icon: const Icon(Icons.skip_previous_rounded),
-          onPressed: player.skipToPrevious,
+      ),
+      const SizedBox(width: 8),
+      Expanded(
+        child: ActionPill(
+          icon: Icons.queue_music_rounded,
+          label: 'Queue',
+          onTap: () => showQueue(context),
         ),
-        const PlayButton(size: 68),
-        IconButton(
-          tooltip: 'Next',
-          iconSize: 38,
-          icon: const Icon(Icons.skip_next_rounded),
-          onPressed: player.skipToNext,
-        ),
-        IconButton(
-          tooltip: 'Repeat ${player.repeat.value.name}',
-          icon: Icon(
-            player.repeat.value == Repeat.one ? Icons.repeat_one_rounded : Icons.repeat_rounded,
-            color: player.repeat.value == Repeat.off ? null : scheme.primary,
+      ),
+      const SizedBox(width: 8),
+      Expanded(
+        child: ListenableBuilder(
+          listenable: Listenable.merge([player.sleepAt, player.sleepAtEnd, jam]),
+          builder: (context, _) => ActionPill(
+            icon: Icons.more_horiz_rounded,
+            label: 'More',
+            // Shows that a sleep timer or LAN session is running in there.
+            active: sleepOn || jam.role != JamRole.none,
+            onTap: () => glassSheet<void>(context, const MoreActions()),
           ),
-          onPressed: player.cycleRepeat,
         ),
-      ],
-    ),
+      ),
+    ],
   );
+}
+
+/// A secondary action under the player controls.
+class ActionPill extends StatelessWidget {
+  const ActionPill({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.active = false,
+  });
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final color = active ? scheme.primary : scheme.onSurface;
+    return Semantics(
+      button: true,
+      selected: active,
+      child: Material(
+        color: (active ? scheme.primary : scheme.onSurface).withValues(alpha: active ? 0.16 : 0.07),
+        shape: const StadiumBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final text = Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: color),
+                );
+                // On narrow phones the label goes under the icon instead of being cut.
+                final narrow = box.maxWidth < 104 * MediaQuery.textScalerOf(context).scale(1);
+                return Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 10, vertical: narrow ? 4 : 0),
+                  child: narrow
+                      ? Column(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(icon, size: 19, color: color),
+                            text,
+                          ],
+                        )
+                      : Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(icon, size: 19, color: color),
+                            const SizedBox(width: 6),
+                            Flexible(child: text),
+                          ],
+                        ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Sleep timer, playback settings and LAN, opened from More on Now Playing.
+class MoreActions extends StatelessWidget {
+  const MoreActions({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    void go(void Function(BuildContext) open) {
+      final nav = Navigator.of(context);
+      final host = nav.context;
+      nav.pop();
+      open(host);
+    }
+
+    return Material(
+      type: MaterialType.transparency,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SleepCountdown(
+            builder: (context, left) => ListTile(
+              leading: Icon(Icons.bedtime_rounded, color: sleepOn ? scheme.primary : null),
+              title: const Text('Sleep timer'),
+              subtitle: Text(
+                left != null
+                    ? 'Pauses in ${countdown(left)}'
+                    : player.sleepAtEnd.value
+                    ? 'Pauses when this song ends'
+                    : 'Off',
+              ),
+              onTap: () => go(openSleep),
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.tune_rounded),
+            title: const Text('Playback settings'),
+            subtitle: const Text('Equalizer, music source'),
+            onTap: () => go(
+              (c) =>
+                  Navigator.of(c)
+                      .push(MaterialPageRoute<void>(builder: (_) => const PlaybackPage())),
+            ),
+          ),
+          ListenableBuilder(
+            listenable: jam,
+            builder: (context, _) => ListTile(
+              leading: Icon(
+                Icons.groups_rounded,
+                color: jam.role == JamRole.none ? null : scheme.primary,
+              ),
+              title: const Text('Listen together on LAN'),
+              subtitle: Text(
+                jam.role == JamRole.none ? 'Off' : '${jam.members.length} people listening',
+              ),
+              onTap: () => go(openJam),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 void showQueue(BuildContext context) => glassSheet<void>(
@@ -587,6 +752,7 @@ class _StageCoverState extends State<StageCover> with SingleTickerProviderStateM
   Widget build(BuildContext context) {
     final spin =
         look.cover == CoverShape.spinning &&
+        look.spinningAllowed &&
         widget.playing &&
         !MediaQuery.disableAnimationsOf(context);
     if (spin && !_c.isAnimating) _c.repeat();
@@ -620,6 +786,9 @@ class _LyricsViewState extends State<LyricsView> {
   SongLyrics? _song;
   int _active = -1;
   int _ms = 0;
+
+  /// The song position for word highlighting: only the line being sung listens.
+  final _now = ValueNotifier<int>(0);
   DateTime _touched = DateTime(0);
 
   @override
@@ -632,6 +801,7 @@ class _LyricsViewState extends State<LyricsView> {
   void dispose() {
     _sub?.cancel();
     _scroll.dispose();
+    _now.dispose();
     super.dispose();
   }
 
@@ -641,7 +811,8 @@ class _LyricsViewState extends State<LyricsView> {
     _ms = p.inMilliseconds + _offset;
     final i = activeLine(song.lines, _ms + 150);
     final changed = i != _active;
-    if (changed || (i >= 0 && song.lines[i].words.isNotEmpty)) setState(() => _active = i);
+    _now.value = _ms;
+    if (changed) setState(() => _active = i);
     if (changed) _follow();
   }
 
@@ -818,17 +989,20 @@ class _LyricsViewState extends State<LyricsView> {
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 11),
             child: on && l.words.isNotEmpty
-                ? Text.rich(
-                    TextSpan(
-                      children: [
-                        for (final w in l.words)
-                          TextSpan(
-                            text: w.text,
-                            style: style.copyWith(color: _ms >= w.startMs ? scheme.primary : dim),
-                          ),
-                      ],
+                ? ValueListenableBuilder(
+                    valueListenable: _now,
+                    builder: (_, ms, _) => Text.rich(
+                      TextSpan(
+                        children: [
+                          for (final w in l.words)
+                            TextSpan(
+                              text: w.text,
+                              style: style.copyWith(color: ms >= w.startMs ? scheme.primary : dim),
+                            ),
+                        ],
+                      ),
+                      textAlign: align,
                     ),
-                    textAlign: align,
                   )
                 : AnimatedDefaultTextStyle(
                     duration: const Duration(milliseconds: 300),

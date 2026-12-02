@@ -15,6 +15,48 @@ enum LoopFont { standard, serif, mono, condensed }
 
 enum LyricsAlign { left, center }
 
+/// How much work LOOP's looks may cost; chosen by the user, suggested per phone.
+enum PerfMode {
+  high('High performance', 'Full effects and animations, sharpest artwork'),
+  balanced('Balanced', 'Lighter blur, still background, sharp enough artwork'),
+  saver('Battery saver', 'No blur or moving effects, smaller artwork');
+
+  const PerfMode(this.label, this.detail);
+  final String label, detail;
+}
+
+enum Motion {
+  full('Full'),
+  reduced('Reduced'),
+  off('Off');
+
+  const Motion(this.label);
+  final String label;
+}
+
+enum ArtQuality {
+  high('High'),
+  standard('Standard'),
+  low('Low');
+
+  const ArtQuality(this.label);
+  final String label;
+
+  /// Share of the screen's pixel density that covers are decoded at.
+  double get scale => switch (this) {
+    ArtQuality.high => 1,
+    ArtQuality.standard => 0.75,
+    ArtQuality.low => 0.5,
+  };
+
+  /// Decoded-image memory LOOP keeps for quick reuse.
+  int get cacheBytes => switch (this) {
+    ArtQuality.high => 120 << 20,
+    ArtQuality.standard => 64 << 20,
+    ArtQuality.low => 32 << 20,
+  };
+}
+
 /// Every visual setting, saved as soon as it changes.
 class Look extends ChangeNotifier {
   SharedPreferences? _prefs;
@@ -27,6 +69,74 @@ class Look extends ChangeNotifier {
   BarWidth bar = BarWidth.floating;
   LoopFont font = LoopFont.standard;
   LyricsAlign lyricsAlign = LyricsAlign.left;
+  PerfMode perf = PerfMode.high;
+  Motion motion = Motion.full;
+  ArtQuality art = ArtQuality.high;
+
+  /// True until a performance mode has been chosen or suggested.
+  bool perfUnset = false;
+
+  // ---- What the performance settings allow ------------------------------------
+
+  /// Blur strength multiplier for glass; 0 draws glass without blur.
+  double get blurScale => switch (perf) {
+    PerfMode.high => 1,
+    PerfMode.balanced => 0.5,
+    PerfMode.saver => 0,
+  };
+
+  /// The art background moves only with full effects.
+  bool get movingBackdrop =>
+      backdrop == Backdrop.moving && motion == Motion.full && perf == PerfMode.high;
+
+  /// A real blur behind everything; otherwise a tiny image scaled up does it for free.
+  bool get trueBlurBackdrop => perf == PerfMode.high;
+  bool get spinningAllowed => motion == Motion.full;
+  bool get visualizerAllowed => perf != PerfMode.saver;
+
+  /// How often the mini player's progress line moves.
+  Duration get progressPeriod => switch (perf) {
+    PerfMode.high => const Duration(milliseconds: 250),
+    PerfMode.balanced => const Duration(milliseconds: 500),
+    PerfMode.saver => const Duration(seconds: 1),
+  };
+
+  /// Chooses a mode and the animation and artwork levels that go with it.
+  void setPerf(PerfMode m) {
+    perf = m;
+    perfUnset = false;
+    motion = switch (m) {
+      PerfMode.high => Motion.full,
+      PerfMode.balanced => Motion.reduced,
+      PerfMode.saver => Motion.reduced,
+    };
+    art = switch (m) {
+      PerfMode.high => ArtQuality.high,
+      PerfMode.balanced => ArtQuality.standard,
+      PerfMode.saver => ArtQuality.low,
+    };
+    _savePerf();
+  }
+
+  void setMotion(Motion m) {
+    motion = m;
+    _savePerf();
+  }
+
+  void setArt(ArtQuality a) {
+    art = a;
+    _savePerf();
+  }
+
+  void _savePerf() {
+    _prefs?.setString('look.perf', perf.name);
+    _prefs?.setString('look.motion', motion.name);
+    _prefs?.setString('look.art', art.name);
+    applyImageCache();
+    notifyListeners();
+  }
+
+  void applyImageCache() => PaintingBinding.instance.imageCache.maximumSizeBytes = art.cacheBytes;
 
   /// Null follows the cover art.
   int? accent;
@@ -140,6 +250,10 @@ class Look extends ChangeNotifier {
     bar = read('look.bar', BarWidth.values, bar);
     font = read('look.font', LoopFont.values, font);
     lyricsAlign = read('look.lyricsAlign', LyricsAlign.values, lyricsAlign);
+    perfUnset = p.getString('look.perf') == null;
+    perf = read('look.perf', PerfMode.values, perf);
+    motion = read('look.motion', Motion.values, motion);
+    art = read('look.art', ArtQuality.values, art);
     accent = p.getInt('look.accent');
     for (final k in defaults.keys) {
       _numbers[k] = p.getDouble('look.n.$k') ?? defaults[k]!;

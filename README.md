@@ -20,6 +20,9 @@ terms of the services they connect to.
 - Equalizer using Android's built-in effect: per-band gains, built-in presets
   (Flat, Bass boost, Treble boost, Vocal, Loudness) and your own presets
 - Optional spectrum visualizer (off by default)
+- Now Playing leads with previous, play and next; shuffle and repeat are
+  smaller; Lyrics, Queue and More (sleep timer, playback settings, LAN) sit
+  below, and the layout adapts to small and large screens
 
 **Library**
 - Your own audio files, liked songs and playlists; import playlists from links
@@ -33,6 +36,24 @@ terms of the services they connect to.
 - Synced lyrics that follow the song, with word-by-word highlighting when the
   lyrics have word timings (from a plugin, or enhanced LRC `<mm:ss.xx>` stamps)
 - Timing adjustment per song, and full-screen lyrics
+
+**Search**
+- Choose where to search: this phone, one installed music source, or all
+  sources together. Results are never mixed unless "All sources" is chosen
+- The default source, on/off switches and an install link are under
+  Settings → Search sources; the first search asks where to look
+- Typing waits briefly before searching online, late answers are dropped,
+  and recent results are kept for five minutes
+- Music sources come only from installed plugins; LOOP has no built-in
+  online service
+
+**Performance**
+- Settings → Performance: High quality, Balanced or Battery saver. On first
+  run LOOP suggests one from the phone's memory and processors
+- Separate settings for animations (Full, Reduced, Off) and artwork quality
+- Optional diagnostics on that page: start-up time, frame times, slow
+  frames, memory and last search time, measured only while the page is open
+- Plugins load after the first screen appears
 
 **Plugins**
 - Install from plugin repositories or from a `.bex` file; updates, versions,
@@ -103,6 +124,11 @@ WebAssembly. See [docs/PLUGINS.md](docs/PLUGINS.md).
   visualizer is on screen. It is off by default.
 - **An update will not install.** It must be signed with the same key as the
   installed app; builds signed with a debug key cannot update a release.
+- **Scrolling or animations stutter.** Choose Balanced or Battery saver under
+  Settings → Performance; they use lighter blur, smaller artwork and fewer
+  animations. Playback is the same in every mode.
+- **A source in Search says "Unavailable" or "Turned off".** Turn it on under
+  Settings → Search sources, or check its error under Settings → Plugins.
 - **A plugin fails.** Open it under Settings → Plugins to see its error and
   recent activity, turn it off, or update it.
 

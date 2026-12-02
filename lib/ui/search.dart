@@ -3,8 +3,66 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/models.dart';
+import '../core/plugins.dart';
 import 'glass.dart';
+import 'plugins_page.dart';
 import 'screens.dart';
+
+/// A place search can look: this phone, one music source, or all of them.
+class SearchSource {
+  const SearchSource(this.id, this.name, this.detail, this.icon, {this.status});
+  final String id, name, detail;
+  final IconData icon;
+
+  /// Why it cannot be used now, or null when it is ready.
+  final String? status;
+  bool get ready => status == null;
+}
+
+/// Every search source, the ones that cannot be used now included, with why.
+List<SearchSource> searchSources() {
+  final online = [
+    for (final e in plugins.installed.entries)
+      if (e.value.type == 'content-resolver')
+        SearchSource(
+          e.key,
+          plugins.nameOf(e.key),
+          e.value.description.isEmpty ? 'Music source plugin' : e.value.description,
+          Icons.public_rounded,
+          status: plugins.disabled.contains(e.key)
+              ? 'Turned off'
+              : plugins.loaded[e.key] == 'content-resolver'
+              ? null
+              : plugins.loading
+              ? 'Starting'
+              : plugins.errors[e.key] != null
+              ? 'Not working'
+              : 'Unavailable',
+        ),
+  ];
+  return [
+    const SearchSource(
+      PluginManager.localSource,
+      'On this phone',
+      'Your music files, liked songs and playlists',
+      Icons.phone_android_rounded,
+    ),
+    ...online,
+    if (online.where((s) => s.ready).length > 1)
+      const SearchSource(
+        PluginManager.allSources,
+        'All sources',
+        'This phone and every music source together',
+        Icons.travel_explore_rounded,
+      ),
+  ];
+}
+
+String sourceName(String id) => switch (id) {
+  PluginManager.localSource => 'this phone',
+  PluginManager.allSources => 'all sources',
+  _ => plugins.nameOf(id),
+};
 
 /// Opens search on top of everything, where tapping a song queues it.
 void openAddSongs(BuildContext context) => Navigator.of(context, rootNavigator: true).push(
@@ -40,6 +98,53 @@ class _SearchScreenState extends State<SearchScreen> {
   List<Suggestion> _suggestions = [];
   Future<List<Entry>>? _results;
 
+  /// The source picked on this screen; starts at the default one.
+  String? _picked;
+
+  /// Raised whenever the query or source changes, so late answers are dropped.
+  int _gen = 0;
+
+  /// The source to search now: the picked one while it works, else the default.
+  String get _source {
+    final s = _picked;
+    if (s == PluginManager.localSource || s == PluginManager.allSources) return s!;
+    if (s != null && plugins.loaded[s] == 'content-resolver') return s;
+    return plugins.effectiveSearchSource();
+  }
+
+  bool get _local => _source == PluginManager.localSource;
+
+  List<Entry> _findLocal(String q) => [
+    for (final t in filterSongs(library.allSongs, q, SongSort.title).take(200))
+      Entry(EntryKind.track, t.id, t.title, t.artist, t.art, t),
+  ];
+
+  /// Results from the chosen source only; "All sources" puts this phone first.
+  Future<List<Entry>> _find(String q, String filter) async {
+    final s = _source;
+    if (s == PluginManager.localSource) return _findLocal(q);
+    if (s == PluginManager.allSources) {
+      final online = await plugins.search(q, filter);
+      return [if (filter == 'Track') ..._findLocal(q).take(20), ...online];
+    }
+    return plugins.search(q, filter, source: s);
+  }
+
+  void _choose(String id, {bool makeDefault = false}) {
+    if (makeDefault) plugins.setSearchSource(id);
+    setState(() {
+      _picked = id;
+      _gen++;
+      if (_local) _filter = 'Track';
+    });
+    final q = _text.text.trim();
+    if (_results != null) {
+      _search();
+    } else if (q.length >= 2) {
+      _typed(_text.text);
+    }
+  }
+
   @override
   void dispose() {
     _debounce?.cancel();
@@ -58,14 +163,19 @@ class _SearchScreenState extends State<SearchScreen> {
       }
     });
     if (q.length < 2) return;
-    bool current() => mounted && _text.text == text && _results == null;
+    final gen = ++_gen;
+    bool current() => mounted && gen == _gen && _text.text == text && _results == null;
+    if (_local) {
+      // The phone's own songs are searched as you type, with no waiting.
+      setState(() => _live = [for (final e in _findLocal(q).take(8)) e.track!]);
+      return;
+    }
     _debounce = Timer(const Duration(milliseconds: 350), () {
+      if (!current()) return;
       plugins.suggest(q).then((s) {
         if (current()) setState(() => _suggestions = s);
-      });
-      final source = plugins.preferredSource;
-      if (source == null) return;
-      plugins.search(q, 'Track', source: source).then((list) {
+      }, onError: (_) {});
+      _find(q, 'Track').then((list) {
         if (current()) {
           setState(() => _live = list.map((e) => e.track).whereType<Track>().take(6).toList());
         }
@@ -80,11 +190,12 @@ class _SearchScreenState extends State<SearchScreen> {
     if (query.isEmpty) return;
     FocusScope.of(context).unfocus();
     library.addQuery(query);
+    _gen++;
     setState(() {
       if (filter != null) _filter = filter;
       _live = [];
       _suggestions = [];
-      _results = plugins.search(query, _filter);
+      _results = _find(query, _filter);
     });
   }
 
@@ -119,11 +230,104 @@ class _SearchScreenState extends State<SearchScreen> {
     },
   );
 
+  /// The first time: where should search look?
+  Widget _firstChoice() {
+    final scheme = Theme.of(context).colorScheme;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, bottomSpace),
+      children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(4, 4, 4, 12),
+          child: Text(
+            'Where would you like to search?',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+          ),
+        ),
+        for (final s in searchSources())
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: GlassBox(
+              child: Material(
+                type: MaterialType.transparency,
+                child: ListTile(
+                  enabled: s.ready,
+                  leading: Icon(s.icon, color: scheme.primary),
+                  title: Text(s.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: Text(
+                    s.status == null ? s.detail : '${s.status} · ${s.detail}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _choose(s.id, makeDefault: true),
+                ),
+              ),
+            ),
+          ),
+        _addSource(),
+      ],
+    );
+  }
+
+  Widget _addSource() => Padding(
+    padding: const EdgeInsets.only(top: 4),
+    child: OutlinedButton.icon(
+      onPressed: () =>
+          Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const PluginsPage())),
+      icon: const Icon(Icons.add_rounded),
+      label: const Text('Add a music source'),
+    ),
+  );
+
+  /// Chips to switch where search looks, one source at a time.
+  Widget _sourceBar() {
+    final now = _source;
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      child: Row(
+        children: [
+          for (final s in searchSources())
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                avatar: Icon(s.icon, size: 18),
+                label: Text(s.status == null ? s.name : '${s.name} (${s.status})'),
+                selected: now == s.id,
+                onSelected: s.ready ? (_) => _choose(s.id) : null,
+              ),
+            ),
+          ActionChip(
+            avatar: const Icon(Icons.add_rounded, size: 18),
+            label: const Text('Add'),
+            onPressed: () =>
+                Navigator.of(context)
+                    .push(MaterialPageRoute<void>(builder: (_) => const PluginsPage())),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
-  Widget build(BuildContext context) {
-    final filters = widget.adding
+  Widget build(BuildContext context) => ListenableBuilder(
+    // Sources that start, stop or are installed show up without a restart.
+    listenable: plugins,
+    builder: (context, _) => _build(context),
+  );
+
+  Widget _build(BuildContext context) {
+    final filters = widget.adding || _local
         ? const ['Track']
         : const ['Track', 'Album', 'Artist', 'Playlist'];
+    if (!widget.adding && plugins.searchSource == null && _picked == null) {
+      return Column(
+        children: [
+          screenTitle('Search'),
+          Expanded(child: _firstChoice()),
+        ],
+      );
+    }
     return Column(
       children: [
         if (widget.adding)
@@ -138,6 +342,7 @@ class _SearchScreenState extends State<SearchScreen> {
           )
         else
           screenTitle('Search'),
+        _sourceBar(),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: GlassBox(
@@ -150,7 +355,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 onSubmitted: (_) => _search(),
                 textInputAction: TextInputAction.search,
                 decoration: InputDecoration(
-                  hintText: widget.adding ? 'Search songs to add' : 'Songs, albums, artists',
+                  hintText: _local ? 'Search songs on this phone' : 'Search ${sourceName(_source)}',
                   prefixIcon: const Icon(Icons.search_rounded),
                   suffixIcon: ListenableBuilder(
                     listenable: _text,
@@ -263,13 +468,17 @@ class _SearchScreenState extends State<SearchScreen> {
       if (s.connectionState != ConnectionState.done) {
         return const Center(child: CircularProgressIndicator());
       }
-      if (s.hasError) return Message('Search failed.\n${s.error}', action: _search);
+      if (s.hasError) {
+        return Message('${sourceName(_source)} could not search.\n${s.error}', action: _search);
+      }
       final list = s.data!;
       if (list.isEmpty) {
         return Message(
-          plugins.preferredSource == null
+          _local
+              ? 'No songs on this phone match. Try another source above.'
+              : plugins.preferredSource == null
               ? 'Install a music source in Settings, Plugins.'
-              : 'Nothing found.',
+              : 'Nothing found in ${sourceName(_source)}.',
         );
       }
       return ListView.builder(

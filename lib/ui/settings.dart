@@ -1,7 +1,9 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'backup_page.dart';
 import 'customize.dart';
+import 'performance_page.dart';
 import 'equalizer_page.dart';
 import 'glass.dart';
 import 'jam_page.dart';
@@ -124,9 +126,15 @@ class SettingsScreen extends StatelessWidget {
                     () => pushPage(context, const PluginsPage()),
                   ),
                   row(
+                    Icons.manage_search_rounded,
+                    'Search sources',
+                    'Searches ${defaultSearchLabel()} first',
+                    () => pushPage(context, const SearchSourcesPage()),
+                  ),
+                  row(
                     Icons.play_circle_rounded,
                     'Playback',
-                    'Home source and sleep timer',
+                    'Equalizer, background playback, sleep timer',
                     () => pushPage(context, const PlaybackPage()),
                   ),
                   row(
@@ -158,6 +166,12 @@ class SettingsScreen extends StatelessWidget {
               screenHeading('App'),
               SettingsGroup(
                 children: [
+                  row(
+                    Icons.speed_rounded,
+                    'Performance',
+                    '${look.perf.label} · animations ${look.motion.label.toLowerCase()}',
+                    () => pushPage(context, const PerformancePage()),
+                  ),
                   row(
                     Icons.backup_rounded,
                     'Backup',
@@ -247,6 +261,21 @@ class PlaybackPage extends StatelessWidget {
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => pushPage(context, const EqualizerPage()),
                 ),
+              ),
+            ],
+          ),
+          screenHeading('Background playback'),
+          SettingsGroup(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.battery_saver_rounded),
+                title: const Text('Battery settings for LOOP'),
+                subtitle: const Text(
+                  'LOOP keeps playing with the screen off. If your phone still stops it, '
+                  'set battery use to Unrestricted here.',
+                ),
+                trailing: const Icon(Icons.open_in_new_rounded),
+                onTap: () => const MethodChannel('loop/power').invokeMethod<void>('appSettings'),
               ),
             ],
           ),

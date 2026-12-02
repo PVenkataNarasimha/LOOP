@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:loop/core/backup.dart';
+import 'package:loop/core/equalizer.dart';
 import 'package:loop/core/jam.dart';
 import 'package:loop/core/library.dart';
 import 'package:loop/core/models.dart';
@@ -91,6 +92,7 @@ void main() {
       ];
     player = LoopPlayer(plugins, library);
     jam = Jam(player);
+    equalizer = EqualizerSettings(player.equalizer);
     await look.init();
   });
 
@@ -121,7 +123,17 @@ void main() {
         .first;
     for (final (name, s) in [('landscape', landscape), ('portrait', portrait)]) {
       await size(t, s);
-      for (final label in ['Plugins', 'Playback', 'Colours', 'Home', 'Backup', 'Data', 'Updates']) {
+      for (final label in [
+        'Plugins',
+        'Search sources',
+        'Playback',
+        'Colours',
+        'Home',
+        'Performance',
+        'Backup',
+        'Data',
+        'Updates',
+      ]) {
         final row = find.widgetWithText(ListTile, label);
         await t.scrollUntilVisible(row, 160, scrollable: list);
         await Scrollable.ensureVisible(t.element(row), alignment: 0.3);
@@ -165,7 +177,16 @@ void main() {
     await shot(t, 'player-portrait');
     await size(t, landscape);
     await shot(t, 'player-landscape');
-    for (final (name, sz) in [('portrait', portrait), ('landscape', landscape)]) {
+    await size(t, const Size(320, 640));
+    await shot(t, 'player-small');
+    await size(t, const Size(430, 932));
+    await shot(t, 'player-large');
+    for (final (name, sz) in [
+      ('portrait', portrait),
+      ('landscape', landscape),
+      ('small', const Size(320, 640)),
+      ('large', const Size(430, 932)),
+    ]) {
       await size(t, sz);
       RestoreChoice? picked;
       glassSheet<RestoreChoice>(
@@ -185,11 +206,17 @@ void main() {
       player.sleepFor(const Duration(minutes: 20));
       await settle(t);
       Future<void> tapButton(String label) async {
-        final b = find.widgetWithText(PanelButton, label);
+        // Sleep and LAN moved into More; Lyrics and Queue stay on the panel.
+        final inMore = {'Sleep': 'Sleep timer', 'LAN': 'Listen together on LAN'}[label];
+        final b = find.widgetWithText(ActionPill, inMore == null ? label : 'More');
         await t.ensureVisible(b);
         await settle(t);
         await t.tap(b);
         await settle(t);
+        if (inMore != null) {
+          await t.tap(find.text(inMore));
+          await settle(t);
+        }
       }
 
       player.sleepFor(Duration.zero);

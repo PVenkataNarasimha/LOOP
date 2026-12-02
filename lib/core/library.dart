@@ -62,8 +62,19 @@ class Library extends ChangeNotifier {
     }
   }
 
+  /// Raised on every change; lists worked out from the library are kept until it moves.
+  int _version = 0;
+  int _songsAt = -1, _mostAt = -1;
+  List<Track> _songs = const [], _most = const [];
+
   void _changed() {
+    _version++;
     notifyListeners();
+    _saveLater();
+  }
+
+  /// Saves without redrawing: for counts no screen shows live.
+  void _saveLater() {
     _timer?.cancel();
     _timer = Timer(const Duration(milliseconds: 400), _save);
   }
@@ -110,7 +121,7 @@ class Library extends ChangeNotifier {
   void addListened(Track t, Duration d, DateTime when) {
     if (d <= Duration.zero || d > const Duration(hours: 6)) return;
     addListenTime(plays, months, t, d.inMilliseconds, when);
-    _changed();
+    _saveLater();
   }
 
   int lyricOffset(String trackId) => lyricOffsets[trackId] ?? 0;
@@ -125,21 +136,31 @@ class Library extends ChangeNotifier {
   }
 
   /// Songs played at least twice, most played first.
-  List<Track> get mostPlayed => topPlayed(plays.values);
+  List<Track> get mostPlayed {
+    if (_mostAt != _version) {
+      _most = topPlayed(plays.values);
+      _mostAt = _version;
+    }
+    return _most;
+  }
 
   /// Every song LOOP knows about, once each: files, liked, playlists, history.
   List<Track> get allSongs {
-    final seen = <String>{};
-    return [
-      for (final t in [
-        ...local,
-        ...liked,
-        for (final p in playlists) ...p.tracks,
-        ...recent,
-        for (final c in plays.values) c.track,
-      ])
-        if (seen.add(t.id)) t,
-    ];
+    if (_songsAt != _version) {
+      final seen = <String>{};
+      _songs = [
+        for (final t in [
+          ...local,
+          ...liked,
+          for (final p in playlists) ...p.tracks,
+          ...recent,
+          for (final c in plays.values) c.track,
+        ])
+          if (seen.add(t.id)) t,
+      ];
+      _songsAt = _version;
+    }
+    return _songs;
   }
 
   // ---- Search history -------------------------------------------------------

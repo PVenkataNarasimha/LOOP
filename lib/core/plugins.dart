@@ -85,23 +85,70 @@ class PluginManager extends ChangeNotifier {
     ];
   }
 
-  Future<void> init() async {
+  /// Completes when the installed plugins have been loaded; calls wait for it.
+  Future<void> ready = Future.value();
+
+  /// True while plugins are still being loaded after start-up.
+  bool loading = false;
+
+  /// Reads settings and the list of installed plugins: quick, so LOOP can show
+  /// its screen; [loadAll] then loads the plugins themselves in the background.
+  Future<void> prepare() async {
     _prefs = await SharedPreferences.getInstance();
     _dir = Directory('${(await getApplicationSupportDirectory()).path}/plugins');
     await _dir.create(recursive: true);
     await _readRepos();
     disabled.addAll(_prefs.getStringList('plugins.disabled') ?? const []);
     final found = await _native({'op': 'list', 'dir': _dir.path}) as List;
-    await Future.wait(
-      found.map((m) {
-        final info = _fromManifest(m as Map);
-        installed[info.id] = info;
-        return disabled.contains(info.id) ? Future<void>.value() : _load(info.id);
-      }),
-    );
+    for (final m in found) {
+      final info = _fromManifest(m as Map);
+      installed[info.id] = info;
+    }
     _findUpdates();
+  }
+
+  Future<void> loadAll() {
+    loading = true;
+    notifyListeners();
+    return ready =
+        Future.wait([
+          for (final id in installed.keys)
+            if (!disabled.contains(id)) _load(id),
+        ]).whenComplete(() {
+          loading = false;
+          notifyListeners();
+        });
+  }
+
+  Future<void> init() async {
+    await prepare();
+    await loadAll();
+  }
+
+  // ---- Search sources ---------------------------------------------------------
+
+  /// Where search looks: [localSource], [allSources] or a music source plugin id.
+  /// Null until the user has chosen.
+  String? get searchSource => _prefs.getString('search.source');
+  static const localSource = 'local', allSources = 'all';
+
+  Future<void> setSearchSource(String source) async {
+    await _prefs.setString('search.source', source);
     notifyListeners();
   }
+
+  /// The search source to use now: the chosen one if it still works.
+  String effectiveSearchSource() {
+    final s = searchSource;
+    if (s == localSource || s == allSources) return s!;
+    if (s != null && loaded[s] == 'content-resolver') return s;
+    return preferredSource ?? localSource;
+  }
+
+  final Map<String, (DateTime, List<Entry>)> _searchCache = {};
+
+  /// How long the last online search took, for the performance page.
+  Duration? lastSearch;
 
   static PluginInfo _fromManifest(Map m) => PluginInfo(
     '${m['id']}',
@@ -399,6 +446,7 @@ class PluginManager extends ChangeNotifier {
   // ---- Calls --------------------------------------------------------------
 
   Future<dynamic> _call(String id, String kind, dynamic command) async {
+    await ready;
     final what = command is Map && command.isNotEmpty ? '${command.keys.first}' : '$command';
     final clock = Stopwatch()..start();
     try {
@@ -428,7 +476,23 @@ class PluginManager extends ChangeNotifier {
     ];
   }
 
+  /// Searches one source, or every music source when [source] is null.
+  /// Results are kept for five minutes, so going back and forth is instant.
   Future<List<Entry>> search(String query, String filter, {String? source}) async {
+    final key = '${source ?? '*'}|$filter|${query.toLowerCase()}';
+    final hit = _searchCache[key];
+    if (hit != null && DateTime.now().difference(hit.$1) < const Duration(minutes: 5)) {
+      return hit.$2;
+    }
+    final clock = Stopwatch()..start();
+    final all = await _search(query, filter, source);
+    lastSearch = clock.elapsed;
+    if (_searchCache.length > 40) _searchCache.remove(_searchCache.keys.first);
+    _searchCache[key] = (DateTime.now(), all);
+    return all;
+  }
+
+  Future<List<Entry>> _search(String query, String filter, String? source) async {
     final ids = source != null ? [source] : ofType('content-resolver');
     Object? failure;
     final results = await Future.wait(

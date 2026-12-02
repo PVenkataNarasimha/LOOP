@@ -16,6 +16,9 @@ class Library extends ChangeNotifier {
   List<String> queries = [];
   final _coverTried = <String>{};
   List<Playlist> playlists = [];
+
+  /// How often each song was started, by track id. Kept on this phone only.
+  Map<String, PlayCount> plays = {};
   Timer? _timer;
 
   Future<void> init() async {
@@ -34,6 +37,10 @@ class Library extends ChangeNotifier {
       searched = read('searched');
       queries = (j['queries'] as List? ?? []).whereType<String>().toList();
       local = read('local');
+      plays = {
+        for (final p in (j['plays'] as List? ?? []).whereType<Map>())
+          if (PlayCount.fromJson(p.cast<String, dynamic>()) case final c?) c.track.id: c,
+      };
       playlists = (j['playlists'] as List? ?? [])
           .map((p) => Playlist.fromJson((p as Map).cast<String, dynamic>()))
           .toList();
@@ -59,6 +66,7 @@ class Library extends ChangeNotifier {
         'searched': out(searched),
         'queries': queries,
         'local': out(local),
+        'plays': [for (final c in plays.values) c.toJson()],
         'playlists': playlists.map((p) => p.toJson()).toList(),
       }),
     );
@@ -80,7 +88,26 @@ class Library extends ChangeNotifier {
     recent.removeWhere((x) => x.id == t.id);
     recent.insert(0, t);
     if (recent.length > 60) recent.removeLast();
+    countPlay(plays, t, DateTime.now());
     _changed();
+  }
+
+  /// Songs played at least twice, most played first.
+  List<Track> get mostPlayed => topPlayed(plays.values);
+
+  /// Every song LOOP knows about, once each: files, liked, playlists, history.
+  List<Track> get allSongs {
+    final seen = <String>{};
+    return [
+      for (final t in [
+        ...local,
+        ...liked,
+        for (final p in playlists) ...p.tracks,
+        ...recent,
+        for (final c in plays.values) c.track,
+      ])
+        if (seen.add(t.id)) t,
+    ];
   }
 
   // ---- Search history -------------------------------------------------------
@@ -192,4 +219,50 @@ class Library extends ChangeNotifier {
     final f = File(t.id.substring('local::'.length));
     if (await f.exists()) await f.delete();
   }
+}
+
+/// How often one song was played, and when it was last started.
+class PlayCount {
+  PlayCount(this.track, this.count, this.last);
+  final Track track;
+  int count;
+  DateTime last;
+
+  static PlayCount? fromJson(Json j) {
+    try {
+      return PlayCount(
+        Track.fromJson((j['track'] as Map).cast<String, dynamic>()),
+        j['count'] as int,
+        DateTime.fromMillisecondsSinceEpoch(j['last'] as int),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Json toJson() => {'track': track.toJson(), 'count': count, 'last': last.millisecondsSinceEpoch};
+}
+
+/// The most songs whose counts are kept; the least recently played go first.
+const keptPlayCounts = 500;
+
+void countPlay(Map<String, PlayCount> plays, Track t, DateTime now) {
+  final c = plays[t.id];
+  if (c == null) {
+    plays[t.id] = PlayCount(t, 1, now);
+  } else {
+    c
+      ..count += 1
+      ..last = now;
+  }
+  if (plays.length > keptPlayCounts) {
+    final oldest = plays.values.reduce((a, b) => a.last.isBefore(b.last) ? a : b);
+    plays.remove(oldest.track.id);
+  }
+}
+
+List<Track> topPlayed(Iterable<PlayCount> plays, {int take = 50}) {
+  final list = plays.where((c) => c.count > 1).toList()
+    ..sort((a, b) => b.count != a.count ? b.count - a.count : b.last.compareTo(a.last));
+  return [for (final c in list.take(take)) c.track];
 }

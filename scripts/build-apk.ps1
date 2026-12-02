@@ -16,7 +16,7 @@ function Stop-LoopBuild {
         )
     } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
-$p = Start-Process -FilePath $bash -ArgumentList '-l', '/d/Projects/MUSIC/app/scripts/build-apk.sh' -PassThru -WindowStyle Hidden
+$p = Start-Process -FilePath $bash -ArgumentList '-l', (Join-Path $PSScriptRoot 'build-apk.sh').Replace([char]92, [char]47) -PassThru -WindowStyle Hidden
 $low = 99.0
 $aborted = $false
 while (-not $p.HasExited) {

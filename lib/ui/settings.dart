@@ -228,7 +228,7 @@ class PlaybackPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([plugins, player.sleepAt]),
+    listenable: Listenable.merge([plugins, player.sleepAt, player.sleepAtEnd]),
     builder: (context, _) {
       final sources = plugins.ofType('content-resolver');
       return SettingsPage(
@@ -257,7 +257,13 @@ class PlaybackPage extends StatelessWidget {
               SleepCountdown(
                 builder: (context, left) => ListTile(
                   leading: const Icon(Icons.bedtime_rounded),
-                  title: Text(left == null ? 'Off' : 'Pauses in ${countdown(left)}'),
+                  title: Text(
+                    left != null
+                        ? 'Pauses in ${countdown(left)}'
+                        : player.sleepAtEnd.value
+                        ? 'Pauses when this song ends'
+                        : 'Off',
+                  ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => openSleep(context),
                 ),

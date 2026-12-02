@@ -189,10 +189,8 @@ class _HomeScreenState extends State<HomeScreen> {
   // ---- Recents ---------------------------------------------------------------
 
   Widget _recents() {
-    if (library.recent.isEmpty) {
-      return _filter == HomeFilter.recents
-          ? const Message('Songs you play will appear here.')
-          : const SizedBox.shrink();
+    if (_filter == HomeFilter.recents && library.recent.isEmpty) {
+      return const Message('Songs you play will appear here.');
     }
     if (_filter == HomeFilter.recents) {
       return Column(
@@ -202,16 +200,28 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       );
     }
-    return Shelf(
-      title: 'Recently played',
-      cards: [for (final t in library.recent.take(20)) _trackCard(t)],
+    Widget shelf(String title, List<Track> list) => list.isEmpty
+        ? const SizedBox.shrink()
+        : Shelf(
+            title: title,
+            cards: [for (var i = 0; i < list.length && i < 20; i++) _trackCard(list, i)],
+          );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        shelf('Recently played', library.recent),
+        shelf('Most played', library.mostPlayed),
+        shelf('Recently added', library.local),
+        shelf('Liked songs', library.liked),
+      ],
     );
   }
 
-  WidgetBuilder _trackCard(Track t) =>
+  /// Plays [list] from song [i], so the rest of the shelf follows it.
+  WidgetBuilder _trackCard(List<Track> list, int i) =>
       (_) => EntryCard(
-        Entry(EntryKind.track, t.id, t.title, t.artist, t.art, t),
-        onTap: () => player.playAll([t]),
+        Entry(EntryKind.track, list[i].id, list[i].title, list[i].artist, list[i].art, list[i]),
+        onTap: () => player.playAll(list.take(20).toList(), i),
       );
 
   // ---- Recommendations -------------------------------------------------------

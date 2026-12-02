@@ -7,7 +7,9 @@ plugins {
 }
 
 // The signing key lives outside the source tree and is never committed.
-val keyFile = file("D:/Projects/MUSIC/keys/key.properties")
+// Set LOOP_KEY_PROPERTIES to use another file; without one, builds use the debug key.
+val keyFile = System.getenv("LOOP_KEY_PROPERTIES")?.let { file(it) }
+    ?: rootProject.file("../../keys/key.properties")
 val keyProps = Properties().apply { if (keyFile.exists()) keyFile.inputStream().use { load(it) } }
 
 android {

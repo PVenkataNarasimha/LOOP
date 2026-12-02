@@ -297,3 +297,56 @@ double matchScore(Track wanted, Track candidate) {
   }
   return score;
 }
+
+/// Songs grouped by [key] (an album or artist name), names sorted A to Z.
+/// Songs without a name are left out.
+Map<String, List<Track>> groupTracks(List<Track> tracks, String? Function(Track) key) {
+  final out = <String, List<Track>>{};
+  for (final t in tracks) {
+    final k = key(t)?.trim();
+    if (k == null || k.isEmpty) continue;
+    (out[k] ??= []).add(t);
+  }
+  final names = out.keys.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  return {for (final n in names) n: out[n]!};
+}
+
+/// The first artist in a credit such as "A, B & C".
+String? mainArtist(Track t) => t.artist.split(RegExp(r',|&| feat\.? | x ')).first.trim();
+
+enum SongSort {
+  added('As added'),
+  title('Title'),
+  artist('Artist'),
+  album('Album');
+
+  const SongSort(this.label);
+  final String label;
+}
+
+/// Songs matching [query] in title, artist or album, in [sort] order.
+List<Track> filterSongs(List<Track> tracks, String query, SongSort sort) {
+  final q = query.trim().toLowerCase();
+  final out = q.isEmpty
+      ? List.of(tracks)
+      : tracks
+            .where(
+              (t) =>
+                  t.title.toLowerCase().contains(q) ||
+                  t.artist.toLowerCase().contains(q) ||
+                  (t.album?.toLowerCase().contains(q) ?? false),
+            )
+            .toList();
+  int by(String a, String b) => a.toLowerCase().compareTo(b.toLowerCase());
+  switch (sort) {
+    case SongSort.added:
+      break;
+    case SongSort.title:
+      out.sort((a, b) => by(a.title, b.title));
+    case SongSort.artist:
+      out.sort((a, b) => by(a.artist, b.artist));
+    case SongSort.album:
+      out.sort((a, b) => by(a.album ?? '', b.album ?? ''));
+  }
+  return out;
+}

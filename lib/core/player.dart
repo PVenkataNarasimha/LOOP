@@ -1,10 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'jam.dart';
 import 'library.dart';
@@ -13,18 +17,62 @@ import 'plugins.dart';
 
 enum Repeat { off, all, one }
 
+/// What Android's media session is told about the player.
+///
+/// Android keeps LOOP as a foreground service, with a wake lock, only while
+/// this says "playing". So a song that is about to start ([starting]) counts as
+/// playing, and the session never reports idle while a queue exists: idle makes
+/// audio_service stop the service, and a stopped service may not be started
+/// again from the background on Android 12 and later.
+({bool playing, AudioProcessingState state}) systemState({
+  required bool audioPlaying,
+  required bool starting,
+  required bool resolving,
+  required bool hasTrack,
+  required bool failed,
+  required ProcessingState audio,
+}) => (
+  playing: audioPlaying || starting,
+  state: resolving
+      ? AudioProcessingState.loading
+      : switch (audio) {
+          ProcessingState.idle =>
+            !hasTrack
+                ? AudioProcessingState.idle
+                : failed
+                ? AudioProcessingState.error
+                : AudioProcessingState.ready,
+          ProcessingState.loading => AudioProcessingState.loading,
+          ProcessingState.buffering => AudioProcessingState.buffering,
+          ProcessingState.ready => AudioProcessingState.ready,
+          ProcessingState.completed => AudioProcessingState.completed,
+        },
+);
+
 /// Owns the queue. Streams are resolved when a song starts, because links expire.
 class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer {
   LoopPlayer(this.plugins, this.library) {
     _audio.playbackEventStream.listen((_) => _publish(), onError: (Object e, _) => _onError(e));
-    _audio.playingStream.listen((_) {
+    _audio.playingStream.listen((on) {
+      if (on) _starting = false;
       _publish();
       _bump.value++;
     });
     _audio.processingStateStream.listen((s) {
       if (s == ProcessingState.completed && !resolving.value) _finished();
     });
+    // Keeps the saved position fresh in case Android ends the app while playing.
+    Timer.periodic(const Duration(seconds: 30), (_) {
+      if (_audio.playing) _saveSoon();
+    });
   }
+
+  /// True from the moment a song should start until its audio plays, while the
+  /// next link is fetched. See [systemState].
+  bool _starting = false;
+
+  /// Where a restored song resumes; used until it is loaded.
+  Duration _resumeAt = Duration.zero;
 
   final PluginManager plugins;
   final Library library;
@@ -52,9 +100,19 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   /// Leaves the LAN session, so a guest can sleep without pausing everyone.
   void Function()? leaveLan;
 
+  /// True when music should pause as soon as the current song ends.
+  final sleepAtEnd = ValueNotifier<bool>(false);
+
+  /// Pauses when the current song ends, instead of after a set time.
+  void sleepAfterSong() {
+    sleepFor(Duration.zero);
+    sleepAtEnd.value = true;
+  }
+
   /// Pauses this phone after [d]; zero turns the timer off.
   void sleepFor(Duration d) {
     _sleep?.cancel();
+    sleepAtEnd.value = false;
     if (d <= Duration.zero) {
       sleepAt.value = null;
       return;
@@ -159,7 +217,8 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
 
   Stream<bool> get playing => _audio.playingStream;
   bool get isPlaying => _audio.playing;
-  Duration get position => _audio.position;
+  Duration get position => _loaded ? _audio.position : _resumeAt;
+  bool get _loaded => _loadedId != null && _loadedId == current.value?.id;
   Duration get duration =>
       _audio.duration ?? Duration(milliseconds: current.value?.durationMs ?? 0);
   late final Stream<Duration> positions = _audio
@@ -173,7 +232,76 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   Future<void> setup() async {
     final session = await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.music());
+    final dir = await getApplicationSupportDirectory();
+    _sessionFile = File('${dir.path}/session.json');
+    await _restore();
   }
+
+  // ---- Saved session ----------------------------------------------------------
+
+  File? _sessionFile;
+  Timer? _saveTimer;
+
+  /// Saves at most every two seconds, however often things change.
+  void _saveSoon() => _saveTimer ??= Timer(const Duration(seconds: 2), () {
+    _saveTimer = null;
+    _save();
+  });
+
+  /// Saves the queue and place, so the app reopens where it was.
+  Future<void> _save() async {
+    final f = _sessionFile;
+    // A LAN guest's queue belongs to the host.
+    if (f == null || _remote != null || index < 0 || tracks.value.isEmpty) return;
+    try {
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsString(
+        jsonEncode(
+          sessionJson(
+            tracks: tracks.value,
+            ordered: _ordered,
+            index: index,
+            position: position,
+            shuffled: shuffled.value,
+            repeat: repeat.value,
+          ),
+        ),
+      );
+      await tmp.rename(f.path);
+    } catch (e) {
+      debugPrint('LOOP: could not save the queue: $e');
+    }
+  }
+
+  /// Puts back the saved queue without playing; [play] loads it.
+  Future<void> _restore() async {
+    final f = _sessionFile;
+    if (f == null || !await f.exists()) return;
+    try {
+      final s = readSession(jsonDecode(await f.readAsString()) as Json);
+      if (s == null) return;
+      tracks.value = s.tracks;
+      _ordered = s.ordered;
+      index = s.index;
+      shuffled.value = s.shuffled;
+      repeat.value = s.repeat;
+      _resumeAt = s.position;
+      current.value = s.tracks[s.index];
+      mediaItem.add(_item(s.tracks[s.index]));
+      _publish();
+    } catch (e) {
+      debugPrint('LOOP: saved queue ignored: $e');
+    }
+  }
+
+  MediaItem _item(Track t) => MediaItem(
+    id: t.id,
+    title: t.title,
+    artist: t.artist,
+    album: t.album,
+    artUri: t.art == null ? null : Uri.tryParse(t.art!),
+    duration: t.durationMs == null ? null : Duration(milliseconds: t.durationMs!),
+  );
 
   Future<void> playAll(List<Track> list, [int start = 0]) async {
     if (list.isEmpty) return;
@@ -307,25 +435,19 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
     final t = tracks.value[i];
     index = i;
     _loadedId = null;
+    _resumeAt = at;
+    // Set before the pause below, so Android never sees a gap between songs.
+    _starting = autoplay;
     if (at == Duration.zero) _retried = false;
     current.value = t;
     error.value = null;
     resolving.value = true;
-    mediaItem.add(
-      MediaItem(
-        id: t.id,
-        title: t.title,
-        artist: t.artist,
-        album: t.album,
-        artUri: t.art == null ? null : Uri.tryParse(t.art!),
-        duration: t.durationMs == null ? null : Duration(milliseconds: t.durationMs!),
-      ),
-    );
+    mediaItem.add(_item(t));
     _publish();
     try {
       await _audio.pause();
       if (t.isLocal) {
-        await _audio.setFilePath(t.id.substring('local::'.length));
+        await _audio.setFilePath(t.id.substring('local::'.length), initialPosition: at);
       } else {
         final s = await plugins.stream(t);
         if (gen != _generation) return;
@@ -342,15 +464,21 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
       resolving.value = false;
       _failures = 0;
       library.addRecent(t);
-      if (autoplay) unawaited(_audio.play());
+      // Play or pause pressed while the link was fetched decides this.
+      if (_starting) unawaited(_audio.play());
+      _publish();
+      _saveSoon();
       unawaited(_keepGoing());
     } catch (e) {
       if (gen != _generation || e is PlayerInterruptedException) return;
       resolving.value = false;
       error.value = e is PluginException ? '$e' : 'Could not play "${t.title}"';
-      _publish();
+      debugPrint('LOOP: ${t.id} failed: $e');
       // Skip a broken song, but stop instead of racing through the queue.
-      if (_remote == null && ++_failures < 3 && i + 1 < tracks.value.length) {
+      final skip = _starting && _remote == null && ++_failures < 3 && i + 1 < tracks.value.length;
+      if (!skip) _starting = false;
+      _publish();
+      if (skip) {
         await Future<void>.delayed(const Duration(seconds: 2));
         if (gen == _generation) await _start(i + 1);
       }
@@ -358,6 +486,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   }
 
   void _onError(Object e) {
+    debugPrint('LOOP: playback error: $e');
     // Most mid-song errors are expired links: fetch a new one once.
     if (resolving.value || _retried || current.value == null) return;
     _retried = true;
@@ -365,6 +494,19 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   }
 
   void _finished() {
+    if (sleepAtEnd.value) {
+      sleepAtEnd.value = false;
+      if (_remote != null) {
+        leaveLan?.call();
+        _audio.pause();
+      } else if (index + 1 < tracks.value.length) {
+        _start(index + 1, autoplay: false);
+      } else {
+        _audio.pause();
+        _audio.seek(Duration.zero);
+      }
+      return;
+    }
     if (_remote != null) return; // The host moves on.
     if (repeat.value == Repeat.one) {
       _audio.seek(Duration.zero);
@@ -376,19 +518,43 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
 
   @override
   Future<void> play() async {
-    if (!_sent('play')) unawaited(_audio.play());
+    if (_sent('play')) return;
+    final t = current.value;
+    if (t != null && !_loaded) {
+      // A restored queue, or a song that failed: load it now.
+      if (resolving.value) {
+        _starting = true;
+        _publish();
+      } else {
+        _failures = 0;
+        await _start(index, at: _resumeAt);
+      }
+      return;
+    }
+    unawaited(_audio.play());
   }
 
   @override
   Future<void> pause() async {
-    if (!_sent('pause')) await _audio.pause();
+    if (_sent('pause')) return;
+    _starting = false;
+    await _audio.pause();
+    _publish();
+    _saveSoon();
   }
 
   @override
   Future<void> seek(Duration position) async {
     if (_sent('seek', {'ms': position.inMilliseconds})) return;
+    if (!_loaded) {
+      _resumeAt = position;
+      _publish();
+      _bump.value++;
+      return;
+    }
     await _audio.seek(position);
     _bump.value++;
+    _saveSoon();
   }
 
   @override
@@ -399,6 +565,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
     } else if (repeat.value == Repeat.all && tracks.value.isNotEmpty) {
       await _start(0);
     } else {
+      _starting = false;
       await _audio.pause();
       await _audio.seek(Duration.zero);
     }
@@ -407,8 +574,8 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   @override
   Future<void> skipToPrevious() async {
     if (_sent('previous')) return;
-    if (_audio.position > const Duration(seconds: 4) || index <= 0) {
-      await _audio.seek(Duration.zero);
+    if (position > const Duration(seconds: 4) || index <= 0) {
+      await seek(Duration.zero);
     } else {
       await _start(index - 1);
     }
@@ -417,34 +584,100 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   @override
   Future<void> stop() async {
     _generation++;
+    _starting = false;
+    await _save();
     await _audio.stop();
+    _holdWifi(false);
     await super.stop();
   }
 
+  // ---- Android -----------------------------------------------------------------
+
+  static const _power = MethodChannel('loop/power');
+  bool _wifiHeld = false;
+
+  /// Keeps Wi-Fi awake while streaming with the screen off, like ExoPlayer's
+  /// network wake mode, which just_audio does not expose.
+  void _holdWifi(bool want) {
+    if (want == _wifiHeld) return;
+    _wifiHeld = want;
+    _power.invokeMethod<void>('wifiLock', want).catchError((Object e) {
+      debugPrint('LOOP: Wi-Fi lock unavailable: $e');
+    });
+  }
+
   void _publish() {
+    final s = systemState(
+      audioPlaying: _audio.playing,
+      starting: _starting,
+      resolving: resolving.value,
+      hasTrack: current.value != null,
+      failed: error.value != null,
+      audio: _audio.processingState,
+    );
+    _holdWifi(s.playing && !(current.value?.isLocal ?? true));
     playbackState.add(
       PlaybackState(
         controls: [
           MediaControl.skipToPrevious,
-          _audio.playing ? MediaControl.pause : MediaControl.play,
+          s.playing ? MediaControl.pause : MediaControl.play,
           MediaControl.skipToNext,
         ],
-        systemActions: const {MediaAction.seek},
+        systemActions: const {MediaAction.seek, MediaAction.seekForward, MediaAction.seekBackward},
         androidCompactActionIndices: const [0, 1, 2],
-        processingState: resolving.value
-            ? AudioProcessingState.loading
-            : switch (_audio.processingState) {
-                ProcessingState.idle => AudioProcessingState.idle,
-                ProcessingState.loading => AudioProcessingState.loading,
-                ProcessingState.buffering => AudioProcessingState.buffering,
-                ProcessingState.ready => AudioProcessingState.ready,
-                ProcessingState.completed => AudioProcessingState.completed,
-              },
-        playing: _audio.playing,
-        updatePosition: _audio.position,
+        processingState: s.state,
+        playing: s.playing,
+        updatePosition: position,
         bufferedPosition: _audio.bufferedPosition,
         queueIndex: index < 0 ? null : index,
       ),
     );
+    if (current.value != null) _saveSoon();
   }
+}
+
+/// The saved queue, as written to session.json.
+Json sessionJson({
+  required List<Track> tracks,
+  required List<Track> ordered,
+  required int index,
+  required Duration position,
+  required bool shuffled,
+  required Repeat repeat,
+}) => {
+  'version': 1,
+  'tracks': [for (final t in tracks) t.toJson()],
+  'ordered': [for (final t in ordered) t.toJson()],
+  'index': index,
+  'positionMs': position.inMilliseconds,
+  'shuffled': shuffled,
+  'repeat': repeat.name,
+};
+
+/// Reads [sessionJson]; null when it holds nothing playable.
+({
+  List<Track> tracks,
+  List<Track> ordered,
+  int index,
+  Duration position,
+  bool shuffled,
+  Repeat repeat,
+})?
+readSession(Json j) {
+  List<Track> read(Object? l) => [
+    for (final t in (l as List?) ?? const []) Track.fromJson((t as Map).cast<String, dynamic>()),
+  ];
+  final tracks = read(j['tracks']);
+  final index = j['index'];
+  if (tracks.isEmpty || index is! int || index < 0 || index >= tracks.length) return null;
+  final ordered = read(j['ordered']);
+  final ms = j['positionMs'];
+  return (
+    tracks: tracks,
+    ordered: ordered.isEmpty ? List.of(tracks) : ordered,
+    index: index,
+    position: Duration(milliseconds: ms is int && ms > 0 ? ms : 0),
+    shuffled: j['shuffled'] == true,
+    repeat: Repeat.values.asNameMap()[j['repeat']] ?? Repeat.off,
+  );
 }

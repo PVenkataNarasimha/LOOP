@@ -3,6 +3,7 @@ package dev.looplayer.loop
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -27,6 +28,15 @@ class MainActivity : AudioServiceActivity() {
                     } catch (e: Exception) {
                         result.error("install", e.message, null)
                     }
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "loop/power")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "wifiLock") {
+                    PlaybackLocks.wifi(app, call.arguments == true)
+                    result.success(null)
+                } else {
+                    result.notImplemented()
                 }
             }
     }
@@ -54,5 +64,27 @@ class MainActivity : AudioServiceActivity() {
                 ),
         )
         return "started"
+    }
+}
+
+/**
+ * Keeps Wi-Fi awake while a stream plays with the screen off, as ExoPlayer's
+ * WAKE_MODE_NETWORK does. The CPU wake lock is held by audio_service while
+ * playing. Lives outside the activity so it survives the screen closing.
+ */
+object PlaybackLocks {
+    private var wifiLock: WifiManager.WifiLock? = null
+
+    @Suppress("DEPRECATION")
+    @Synchronized
+    fun wifi(app: Context, hold: Boolean) {
+        val lock = wifiLock ?: (app.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
+            ?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "LOOP:playback")
+            ?.also {
+                it.setReferenceCounted(false)
+                wifiLock = it
+            } ?: return
+        if (hold && !lock.isHeld) lock.acquire()
+        if (!hold && lock.isHeld) lock.release()
     }
 }

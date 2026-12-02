@@ -11,6 +11,13 @@ String countdown(Duration d) {
   return h > 0 ? '$h:${two(s ~/ 60 % 60)}:${two(s % 60)}' : '${s ~/ 60}:${two(s % 60)}';
 }
 
+/// True while any sleep timer is set, timed or at the end of the song.
+bool get sleepOn => player.sleepAt.value != null || player.sleepAtEnd.value;
+
+/// Short text for a sleep button: the time left, "End of song" or [off].
+String sleepLabel(Duration? left, String off) =>
+    left != null ? countdown(left) : (player.sleepAtEnd.value ? 'End of song' : off);
+
 void openSleep(BuildContext context) => glassSheet<void>(context, const SleepSheet());
 
 /// Rebuilds every second while a sleep timer is running.
@@ -30,12 +37,14 @@ class _SleepCountdownState extends State<SleepCountdown> {
   void initState() {
     super.initState();
     player.sleepAt.addListener(_sync);
+    player.sleepAtEnd.addListener(_sync);
     _sync();
   }
 
   @override
   void dispose() {
     player.sleepAt.removeListener(_sync);
+    player.sleepAtEnd.removeListener(_sync);
     _tick?.cancel();
     super.dispose();
   }
@@ -110,9 +119,17 @@ class _SleepSheetState extends State<SleepSheet> {
                 label: Text(label),
                 onPressed: () => _start(Duration(minutes: min)),
               ),
-            ValueListenableBuilder(
-              valueListenable: player.sleepAt,
-              builder: (_, at, _) => at == null
+            ActionChip(
+              avatar: const Icon(Icons.music_note_rounded, size: 18),
+              label: const Text('End of song'),
+              onPressed: () {
+                player.sleepAfterSong();
+                Navigator.pop(context);
+              },
+            ),
+            ListenableBuilder(
+              listenable: Listenable.merge([player.sleepAt, player.sleepAtEnd]),
+              builder: (_, _) => !sleepOn
                   ? const SizedBox.shrink()
                   : ActionChip(
                       avatar: const Icon(Icons.close_rounded, size: 18),
@@ -134,8 +151,12 @@ class _SleepSheetState extends State<SleepSheet> {
           const Text('Sleep timer', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w900)),
           SleepCountdown(
             builder: (_, left) => Text(
-              left == null ? 'Music pauses when the time is up.' : 'Pauses in ${countdown(left)}',
-              style: TextStyle(color: left == null ? scheme.onSurfaceVariant : scheme.primary),
+              left != null
+                  ? 'Pauses in ${countdown(left)}'
+                  : player.sleepAtEnd.value
+                  ? 'Pauses when this song ends'
+                  : 'Music pauses when the time is up.',
+              style: TextStyle(color: sleepOn ? scheme.primary : scheme.onSurfaceVariant),
             ),
           ),
           const SizedBox(height: 8),

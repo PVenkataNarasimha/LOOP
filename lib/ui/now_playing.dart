@@ -9,6 +9,7 @@ import 'glass.dart';
 import 'jam_page.dart';
 import 'look.dart';
 import 'search.dart';
+import 'settings.dart';
 import 'sleep.dart';
 
 /// Floating pill player shown above the navigation bar.
@@ -311,7 +312,11 @@ class _NowPlayingState extends State<NowPlaying> {
                         ValueListenableBuilder(
                           valueListenable: player.error,
                           builder: (_, e, _) => Text(
-                            e ?? t.artist,
+                            e ??
+                                [
+                                  t.artist,
+                                  if (t.album case final a? when a.isNotEmpty && a != t.title) a,
+                                ].join('  ·  '),
                             maxLines: e == null ? 1 : 2,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -353,10 +358,17 @@ class _NowPlayingState extends State<NowPlaying> {
                   SleepCountdown(
                     builder: (context, left) => PanelButton(
                       icon: Icons.bedtime_rounded,
-                      label: left == null ? 'Sleep' : countdown(left),
-                      active: left != null,
+                      label: sleepLabel(left, 'Sleep'),
+                      active: sleepOn,
                       onTap: () => openSleep(context),
                     ),
+                  ),
+                  PanelButton(
+                    icon: Icons.tune_rounded,
+                    label: 'Playback',
+                    onTap: () =>
+                        Navigator.of(context)
+                            .push(MaterialPageRoute<void>(builder: (_) => const PlaybackPage())),
                   ),
                   ListenableBuilder(
                     listenable: jam,

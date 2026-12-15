@@ -316,24 +316,31 @@ class _NowPlayingState extends State<NowPlaying> {
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
                         ),
-                        ValueListenableBuilder(
-                          valueListenable: player.error,
-                          builder: (_, e, _) => Text(
-                            e ??
-                                [
-                                  t.artist,
-                                  if (t.album case final a? when a.isNotEmpty && a != t.title) a,
-                                ].join('  ·  '),
-                            maxLines: e == null ? 1 : 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: e == null ? scheme.onSurfaceVariant : scheme.error,
-                            ),
-                          ),
+                        ListenableBuilder(
+                          listenable: Listenable.merge([player.error, player.playingFrom]),
+                          builder: (_, _) {
+                            final e = player.error.value;
+                            return Text(
+                              e ??
+                                  [
+                                    t.artist,
+                                    if (t.album case final a? when a.isNotEmpty && a != t.title) a,
+                                    // Where the sound comes from: a download or a stand-in source.
+                                    if (player.playingFrom.value case final from?)
+                                      from == 'Downloaded' ? 'Downloaded' : 'via $from',
+                                  ].join('  ·  '),
+                              maxLines: e == null ? 1 : 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: e == null ? scheme.onSurfaceVariant : scheme.error,
+                              ),
+                            );
+                          },
                         ),
                       ],
                     ),
                   ),
+                  DownloadButton(t, color: scheme.onSurfaceVariant),
                   ListenableBuilder(
                     listenable: library,
                     builder: (_, _) => IconButton(

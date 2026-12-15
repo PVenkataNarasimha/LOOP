@@ -1,18 +1,24 @@
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/diagnostics.dart';
+import 'core/downloads.dart';
 import 'core/equalizer.dart';
 import 'core/jam.dart';
 import 'core/library.dart';
 import 'core/player.dart';
 import 'core/plugins.dart';
+import 'core/recommend.dart';
+import 'core/smart.dart';
 import 'ui/glass.dart';
 import 'ui/home.dart';
 import 'ui/logo.dart';
 import 'ui/look.dart';
 import 'ui/nav_bar.dart';
+import 'ui/onboarding.dart';
 import 'ui/now_playing.dart';
 import 'ui/plugins_page.dart';
 import 'ui/screens.dart';
@@ -31,7 +37,17 @@ Future<void> main() async {
 Future<Widget> _boot() async {
   plugins = PluginManager();
   library = Library();
-  await Future.wait([look.init(), library.init()]);
+  downloads = DownloadManager(plugins, library);
+  smart = SmartDownloads(downloads, library);
+  recommender = Recommender(plugins, library);
+  final support = getApplicationSupportDirectory();
+  await Future.wait([
+    look.init(),
+    library.init(),
+    recommender.init(),
+    smart.init(),
+    support.then(downloads.init),
+  ]);
   look.applyImageCache();
   player = await AudioService.init(
     builder: () => LoopPlayer(plugins, library),
@@ -41,6 +57,10 @@ Future<Widget> _boot() async {
       androidNotificationOngoing: true,
     ),
   );
+  player
+    ..offlineFile = downloads.fileFor
+    ..suggest = recommender.nextFor
+    ..autoQueue = (() => recommender.autoQueue);
   await player.setup();
   equalizer = EqualizerSettings(player.equalizer);
   await equalizer.init();
@@ -54,29 +74,54 @@ Future<Widget> _boot() async {
   } catch (e) {
     startupError = 'Plugins could not start: $e';
   }
-  if (look.perfUnset) await _suggestPerf();
+  // New listeners get a short setup; anyone who already has music or plugins
+  // has set LOOP up before and goes straight in.
+  final prefs = await SharedPreferences.getInstance();
+  var onboard = prefs.getBool('onboarded') != true;
+  if (onboard && (plugins.installed.isNotEmpty || library.allSongs.isNotEmpty)) {
+    onboard = false;
+    await prefs.setBool('onboarded', true);
+  }
+  await _readDevice(choose: look.perfUnset, quiet: onboard);
+  look.applyFrameRate();
   WidgetsBinding.instance.addPostFrameCallback((_) {
     perfStats.startup = _launch.elapsed;
     if (startupError == null) {
-      plugins.loadAll().catchError((Object e) => player.say('Plugins could not start: $e'));
+      plugins
+          .loadAll()
+          .then((_) {
+            downloads.resume();
+            return smart.run();
+          })
+          .catchError((Object e) => player.say('Plugins could not start: $e'));
     }
     updater.check();
   });
-  return LoopApp(startupError: startupError);
+  return LoopApp(startupError: startupError, onboard: onboard);
 }
 
-/// Picks a performance mode for this phone the first time LOOP runs it.
-Future<void> _suggestPerf() async {
+/// Reads the phone's memory, processors and screen. The first time LOOP runs
+/// ([choose]) it also picks a performance mode to suit them; [quiet] leaves
+/// the message about it out, for when setup shows the choice anyway.
+Future<void> _readDevice({required bool choose, bool quiet = false}) async {
   try {
     final d = await const MethodChannel('loop/power').invokeMapMethod<String, Object>('device');
     if (d == null) return;
+    final rate = (d['refreshRate'] as num?)?.toDouble() ?? 60;
     final mode = suggestPerf(
       lowRam: d['lowRam'] == true,
       totalMb: d['totalMb'] as int? ?? 0,
       cores: d['cores'] as int? ?? 0,
+      refreshRate: rate,
+      memoryClass: d['memoryClass'] as int? ?? 0,
     );
+    look
+      ..refreshRate = rate
+      ..suggested = mode
+      ..device = '${d['maker'] ?? ''} ${d['model'] ?? ''}'.trim();
+    if (!choose) return;
     look.setPerf(mode);
-    if (mode != PerfMode.high) {
+    if (mode != PerfMode.high && !quiet) {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) =>
             player.say('${mode.label} mode suits this phone. Change it in Settings, Performance.'),
@@ -88,8 +133,11 @@ Future<void> _suggestPerf() async {
 }
 
 class LoopApp extends StatelessWidget {
-  const LoopApp({super.key, this.startupError});
+  const LoopApp({super.key, this.startupError, this.onboard = false});
   final String? startupError;
+
+  /// Shows first-run setup before Home.
+  final bool onboard;
 
   Color get _seed => look.accent == null ? artAccent : Color(look.accent!);
 
@@ -112,7 +160,9 @@ class LoopApp extends StatelessWidget {
           child: child!,
         );
       },
-      home: Shell(startupError: startupError),
+      home: onboard
+          ? Onboarding(next: () => Shell(startupError: startupError))
+          : Shell(startupError: startupError),
     ),
   );
 }
@@ -183,7 +233,8 @@ class _ShellState extends State<Shell> {
                 onGenerateRoute: (_) => MaterialPageRoute<void>(
                   builder: (_) => Material(
                     type: MaterialType.transparency,
-                    child: SafeArea(bottom: false, child: page),
+                    // One shared blur for every glass card on the screen.
+                    child: BackdropGroup(child: SafeArea(bottom: false, child: page)),
                   ),
                 ),
               ),

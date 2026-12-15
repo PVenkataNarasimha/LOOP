@@ -36,6 +36,49 @@ archive may unpack to at most 64 MB.
 - `version`: raise it for each release; LOOP offers an update when a
   repository lists a higher version than the one installed.
 
+### Downloads and offline copies
+Every music source can download. LOOP saves a song through the same plugin
+that plays it, in this order:
+
+1. **Download links.** A content resolver may export one more function in its
+   `data-source` interface, next to `get-streams` and with the same types:
+
+   ```wit
+   get-downloads: func(id: string) -> result<list<stream-source>, string>;
+   ```
+
+   It returns links for saving the song (a direct file, or a file from the
+   service's own download API) with any headers it needs. LOOP asks a plugin
+   whether it has this export when it loads it.
+2. **The playback stream.** Otherwise LOOP saves the audio that `get-streams`
+   returns, choosing a single file over an HLS or DASH playlist when the
+   plugin offers both. Plugins made before downloads existed work this way
+   with no changes.
+3. **Another source.** If the source's server refuses the file (for example
+   YouTube links that stop after the first megabyte), LOOP saves the same song
+   from another installed source instead, matched by title, artist and length.
+   The saved file then plays for the original song too.
+
+A plugin can keep its source streaming only in its manifest:
+
+```json
+{
+  "capabilities": {
+    "download": false,
+    "offline_cache": false
+  }
+}
+```
+
+- `download: false`: the download button offers another source or importing a
+  file instead.
+- `offline_cache`: whether Smart downloads may keep frequently played songs
+  offline. It follows `download` when left out.
+
+LOOP downloads exactly the link it is given. It does not decrypt, unlock or
+rewrite anything, and it refuses HLS or DASH playlists, web pages and other
+responses that are not an audio file.
+
 ## What a plugin can do
 Plugins are untrusted. They run in the wasmi interpreter with no WASI, so they
 have no files, environment, clock beyond a timestamp, or sockets. They can call

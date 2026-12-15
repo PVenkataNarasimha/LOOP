@@ -2,7 +2,10 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'backup_page.dart';
+import '../core/downloads.dart';
+import '../core/plugins.dart';
 import 'customize.dart';
+import 'downloads_page.dart';
 import 'performance_page.dart';
 import 'equalizer_page.dart';
 import 'glass.dart';
@@ -57,9 +60,11 @@ class SettingsPage extends StatelessWidget {
                       ),
                     ),
                     Expanded(
-                      child: ListView(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, bottomSpace),
-                        children: children,
+                      child: BackdropGroup(
+                        child: ListView(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, bottomSpace),
+                          children: children,
+                        ),
                       ),
                     ),
                   ],
@@ -95,7 +100,7 @@ class SettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([plugins, look, updater, jam, player.sleepAt]),
+    listenable: Listenable.merge([plugins, look, updater, jam, player.sleepAt, smart]),
     builder: (context, _) {
       final scheme = Theme.of(context).colorScheme;
       Widget row(IconData icon, String title, String subtitle, VoidCallback onTap) => ListTile(
@@ -116,7 +121,51 @@ class SettingsScreen extends StatelessWidget {
             children: [
               screenTitle('Settings'),
               if (updater.available != null) const UpdateCard(),
-              screenHeading('Music'),
+              screenHeading('Appearance'),
+              SettingsGroup(
+                children: [
+                  for (final s in LookSection.values.where((s) => s.general)) lookRow(s),
+                  for (final s in LookSection.values.where((s) => !s.general)) lookRow(s),
+                  ListTile(
+                    leading: Icon(Icons.restart_alt_rounded, color: scheme.primary),
+                    title: const Text(
+                      'Reset the look',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    onTap: () => _resetLook(context),
+                  ),
+                ],
+              ),
+              screenHeading('Playback'),
+              SettingsGroup(
+                children: [
+                  row(
+                    Icons.play_circle_rounded,
+                    'Playback',
+                    'Equalizer, background playback, sleep timer',
+                    () => pushPage(context, const PlaybackPage()),
+                  ),
+                  row(
+                    Icons.high_quality_rounded,
+                    'Audio quality',
+                    plugins.quality.label,
+                    () => pushPage(context, const AudioQualityPage()),
+                  ),
+                  row(
+                    Icons.auto_awesome_rounded,
+                    'Recommendations',
+                    recommender.autoQueue ? 'Keeps the queue going' : 'Queue stops at the end',
+                    () => pushPage(context, const RecommendationsPage()),
+                  ),
+                  row(
+                    Icons.groups_rounded,
+                    'LAN',
+                    'Listen together on the same Wi-Fi',
+                    () => openJam(context),
+                  ),
+                ],
+              ),
+              screenHeading('Music sources'),
               SettingsGroup(
                 children: [
                   row(
@@ -131,39 +180,26 @@ class SettingsScreen extends StatelessWidget {
                     'Searches ${defaultSearchLabel()} first',
                     () => pushPage(context, const SearchSourcesPage()),
                   ),
-                  row(
-                    Icons.play_circle_rounded,
-                    'Playback',
-                    'Equalizer, background playback, sleep timer',
-                    () => pushPage(context, const PlaybackPage()),
-                  ),
-                  row(
-                    Icons.groups_rounded,
-                    'LAN',
-                    'Listen together on the same Wi-Fi',
-                    () => openJam(context),
-                  ),
                 ],
               ),
-              screenHeading('Appearance'),
-              SettingsGroup(
-                children: [for (final s in LookSection.values.where((s) => s.general)) lookRow(s)],
-              ),
-              screenHeading('Screens'),
+              screenHeading('Downloads'),
               SettingsGroup(
                 children: [
-                  for (final s in LookSection.values.where((s) => !s.general)) lookRow(s),
-                  ListTile(
-                    leading: Icon(Icons.restart_alt_rounded, color: scheme.primary),
-                    title: const Text(
-                      'Reset the look',
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    onTap: () => _resetLook(context),
+                  row(
+                    Icons.download_for_offline_rounded,
+                    'Downloads',
+                    '${downloads.done.length} songs · ${sizeLabel(downloads.usedBytes)}',
+                    () => pushPage(context, const DownloadsPage()),
+                  ),
+                  row(
+                    Icons.offline_bolt_rounded,
+                    'Smart downloads',
+                    smart.enabled ? 'On · up to ${smart.limitMb} MB' : 'Off',
+                    () => pushPage(context, const SmartDownloadsPage()),
                   ),
                 ],
               ),
-              screenHeading('App'),
+              screenHeading('Performance and storage'),
               SettingsGroup(
                 children: [
                   row(
@@ -173,17 +209,22 @@ class SettingsScreen extends StatelessWidget {
                     () => pushPage(context, const PerformancePage()),
                   ),
                   row(
+                    Icons.storage_rounded,
+                    'Storage and privacy',
+                    'Listening history, saved images, what stays on the phone',
+                    () => pushPage(context, const DataPage()),
+                  ),
+                  row(
                     Icons.backup_rounded,
-                    'Backup',
+                    'Backup and restore',
                     'Save or restore your music and settings',
                     () => pushPage(context, const BackupPage()),
                   ),
-                  row(
-                    Icons.history_rounded,
-                    'Data',
-                    'Listening history and saved images',
-                    () => pushPage(context, const DataPage()),
-                  ),
+                ],
+              ),
+              screenHeading('About LOOP'),
+              SettingsGroup(
+                children: [
                   row(
                     Icons.system_update_rounded,
                     'Updates',
@@ -326,8 +367,28 @@ class DataPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SettingsPage(
-    title: 'Data',
+    title: 'Storage and privacy',
     children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 14),
+        child: Text(
+          'Your library, listening history, statistics and recommendations are kept on this '
+          'phone only. LOOP has no account and sends none of it anywhere; plugins only see '
+          'the searches and songs you ask them for.',
+          style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+        ),
+      ),
+      SettingsGroup(
+        children: [
+          ListTile(
+            leading: const Icon(Icons.download_for_offline_rounded),
+            title: const Text('Downloads'),
+            subtitle: Text('${downloads.done.length} songs · ${sizeLabel(downloads.usedBytes)}'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => pushPage(context, const DownloadsPage()),
+          ),
+        ],
+      ),
       SettingsGroup(
         children: [
           ListTile(
@@ -447,4 +508,131 @@ class UpdateCard extends StatelessWidget {
       );
     },
   );
+}
+
+/// Which stream LOOP asks music sources for.
+class AudioQualityPage extends StatelessWidget {
+  const AudioQualityPage({super.key});
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: plugins,
+    builder: (context, _) {
+      final scheme = Theme.of(context).colorScheme;
+      return SettingsPage(
+        title: 'Audio quality',
+        children: [
+          SettingsGroup(
+            children: [
+              for (final q in StreamQuality.values)
+                ListTile(
+                  title: Text(q.label, style: const TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: Text(q.detail),
+                  trailing: plugins.quality == q
+                      ? Icon(Icons.check_rounded, color: scheme.primary)
+                      : null,
+                  onTap: () => plugins.setQuality(q),
+                ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
+            child: Text(
+              'Applies from the next song, and to downloads started after the change. Each '
+              'source decides which qualities it offers; songs on this phone play as they are.',
+              style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
+
+/// Automatic queue and how suggestions use listening history.
+class RecommendationsPage extends StatefulWidget {
+  const RecommendationsPage({super.key});
+  @override
+  State<RecommendationsPage> createState() => _RecommendationsPageState();
+}
+
+class _RecommendationsPageState extends State<RecommendationsPage> {
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final taste = recommender.taste();
+    return SettingsPage(
+      title: 'Recommendations',
+      children: [
+        SettingsGroup(
+          children: [
+            SwitchListTile(
+              title: const Text(
+                'Keep the music going',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              subtitle: const Text(
+                'When the queue is nearly over, adds songs like the one playing. Not while '
+                'repeat is on.',
+              ),
+              value: recommender.autoQueue,
+              onChanged: (v) async {
+                await recommender.setAutoQueue(v);
+                setState(() {});
+              },
+            ),
+            SwitchListTile(
+              title: const Text(
+                'Use my listening history',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              subtitle: const Text(
+                'Orders suggestions by the artists you play, like and skip. Off gives the '
+                'music source\'s own order.',
+              ),
+              value: recommender.personal,
+              onChanged: (v) async {
+                await recommender.setPersonal(v);
+                setState(() {});
+              },
+            ),
+          ],
+        ),
+        if (recommender.personal && !taste.isEmpty) ...[
+          screenHeading('What LOOP has learned'),
+          SettingsGroup(
+            children: [
+              ListTile(
+                title: const Text('Artists you play most'),
+                subtitle: Text(taste.topArtists.take(6).join(', ')),
+              ),
+              ListTile(
+                title: const Text('Songs you often skip'),
+                subtitle: Text(
+                  '${library.skips.values.where((n) => n >= 2).length} are suggested less',
+                ),
+                trailing: TextButton(
+                  onPressed: () {
+                    library.clearSkips();
+                    recommender.forget();
+                    setState(() {});
+                    toast(context, 'Skips forgotten');
+                  },
+                  child: const Text('Forget'),
+                ),
+              ),
+            ],
+          ),
+        ],
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 12, 4, 0),
+          child: Text(
+            'Everything is worked out on this phone. A song counts as played after 30 seconds; '
+            'leaving it sooner counts as a skip.',
+            style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+          ),
+        ),
+      ],
+    );
+  }
 }

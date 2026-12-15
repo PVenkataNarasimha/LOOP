@@ -394,6 +394,20 @@ class PluginDetails extends StatelessWidget {
               onChanged: (v) => plugins.setEnabled(id, v),
             ),
             if (plugins.errors[id] case final e?) Text(e, style: TextStyle(color: scheme.error)),
+            if (p.type == 'content-resolver')
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  plugins.capsOf(id).method == null
+                      ? Icons.file_download_off_rounded
+                      : Icons.download_rounded,
+                ),
+                title: const Text('Downloads'),
+                subtitle: Text(
+                  plugins.capsOf(id).method ??
+                      'Streaming only. The plugin does not say that saving songs is allowed.',
+                ),
+              ),
             const SizedBox(height: 8),
             const Text('Recent activity', style: TextStyle(fontWeight: FontWeight.w800)),
             if (log.isEmpty)

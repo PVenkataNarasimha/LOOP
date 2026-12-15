@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/models.dart';
 import 'glass.dart';
+import 'downloads_page.dart';
 import 'wrapped.dart';
 
 const bottomSpace = 168.0;
@@ -271,6 +272,67 @@ class PlayRow extends StatelessWidget {
 
 // ---- Library ----------------------------------------------------------------------
 
+/// A friendly empty screen: an icon, a title, a line of help and actions.
+class EmptyState extends StatelessWidget {
+  const EmptyState({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.text,
+    this.actions = const [],
+  });
+  final IconData icon;
+  final String title, text;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(32, 28, 32, 28),
+      child: Column(
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: scheme.primary.withValues(alpha: 0.14),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Icon(icon, size: 34, color: scheme.primary),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            text,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: scheme.onSurfaceVariant, height: 1.35),
+          ),
+          if (actions.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            Wrap(spacing: 10, runSpacing: 10, alignment: WrapAlignment.center, children: actions),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+enum PlaylistSort {
+  recent('Recently added'),
+  name('Name'),
+  size('Most songs');
+
+  const PlaylistSort(this.label);
+  final String label;
+}
+
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({super.key});
   @override
@@ -279,6 +341,7 @@ class LibraryScreen extends StatefulWidget {
 
 class _LibraryScreenState extends State<LibraryScreen> {
   bool _importing = false;
+  PlaylistSort _sort = PlaylistSort.recent;
 
   @override
   void initState() {
@@ -309,134 +372,394 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
+  Future<void> _newPlaylist() async {
+    final n = await askText(context, 'New playlist', 'Name');
+    if (n != null) library.create(n);
+  }
+
+  List<Playlist> get _playlists {
+    final list = List.of(library.playlists);
+    switch (_sort) {
+      case PlaylistSort.recent:
+        break;
+      case PlaylistSort.name:
+        list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      case PlaylistSort.size:
+        list.sort((a, b) => b.tracks.length - a.tracks.length);
+    }
+    return list;
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: library,
+    listenable: Listenable.merge([library, downloads]),
     builder: (context, _) {
-      Widget row(IconData icon, String label, int n, VoidCallback tap) => ListTile(
-        leading: Icon(icon, color: Theme.of(context).colorScheme.primary),
-        title: Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
-        trailing: Text('$n'),
-        onTap: tap,
-      );
-      final songs = library.allSongs;
-      return ListView(
-        padding: const EdgeInsets.only(bottom: bottomSpace),
-        children: [
-          screenTitle(
-            'Library',
-            actions: [
-              IconButton(
-                tooltip: 'New playlist',
-                icon: const Icon(Icons.add_rounded),
-                onPressed: () async {
-                  final n = await askText(context, 'New playlist', 'Name');
-                  if (n != null) library.create(n);
-                },
-              ),
-            ],
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: GlassBox(
-              child: Material(
-                type: MaterialType.transparency,
-                child: Column(
-                  children: [
-                    row(
-                      Icons.favorite_rounded,
-                      'Liked songs',
-                      library.liked.length,
-                      () => openLiked(context),
-                    ),
-                    row(
-                      Icons.phone_android_rounded,
-                      'On this phone',
-                      library.local.length,
-                      () => openLocal(context),
-                    ),
-                    row(Icons.music_note_rounded, 'Songs', songs.length, () => openSongs(context)),
-                    row(
-                      Icons.album_rounded,
-                      'Albums',
-                      groupTracks(songs, (t) => t.album).length,
-                      () => openGroups(context, 'Albums', (t) => t.album),
-                    ),
-                    row(
-                      Icons.person_rounded,
-                      'Artists',
-                      groupTracks(songs, mainArtist).length,
-                      () => openGroups(context, 'Artists', mainArtist, round: true),
-                    ),
-                    row(
-                      Icons.history_rounded,
-                      'Recently played',
-                      library.recent.length,
-                      () => _openList(context, 'Recently played', () => library.recent, null),
-                    ),
-                    row(
-                      Icons.trending_up_rounded,
-                      'Most played',
-                      library.mostPlayed.length,
-                      () => _openList(context, 'Most played', () => library.mostPlayed, null),
-                    ),
-                    ListTile(
-                      leading: Icon(
-                        Icons.auto_awesome_rounded,
-                        color: Theme.of(context).colorScheme.primary,
-                      ),
-                      title: const Text(
-                        'LOOP Wrapped',
-                        style: TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: () =>
-                          Navigator.of(context)
-                              .push(MaterialPageRoute<void>(builder: (_) => const WrappedPage())),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                FilledButton.tonalIcon(
-                  onPressed: _addFiles,
+      final empty =
+          library.allSongs.isEmpty && library.playlists.isEmpty && downloads.items.isEmpty;
+      final playlists = _playlists;
+      return CustomScrollView(
+        slivers: [
+          SliverToBoxAdapter(
+            child: screenTitle(
+              'Library',
+              actions: [
+                IconButton(
+                  tooltip: 'Add music files',
                   icon: const Icon(Icons.audio_file_rounded),
-                  label: const Text('Add music files'),
+                  onPressed: _addFiles,
                 ),
-                FilledButton.tonalIcon(
-                  onPressed: _importing ? null : _import,
+                IconButton(
+                  tooltip: 'Import from link',
                   icon: _importing
                       ? const SizedBox.square(
-                          dimension: 18,
+                          dimension: 20,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.link_rounded),
-                  label: Text(_importing ? 'Importing' : 'Import from link'),
+                  onPressed: _importing ? null : _import,
+                ),
+                IconButton(
+                  tooltip: 'New playlist',
+                  icon: const Icon(Icons.add_rounded),
+                  onPressed: _newPlaylist,
                 ),
               ],
             ),
           ),
-          screenHeading('Playlists'),
-          if (library.playlists.isEmpty)
-            const Message('Create a playlist, or import one from a link.'),
-          for (final p in library.playlists)
-            ListTile(
-              leading: PlaylistCover(p, size: 54, radius: 12),
-              title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w700)),
-              subtitle: Text('${p.tracks.length} songs'),
-              onTap: () => openPlaylist(context, p),
+          const SliverToBoxAdapter(child: _Collection()),
+          if (empty)
+            SliverToBoxAdapter(
+              child: EmptyState(
+                icon: Icons.library_music_rounded,
+                title: 'Your library is empty',
+                text:
+                    'Like songs, save albums and make playlists, and they will be here. You can '
+                    'also add music files from this phone or import a playlist from a link.',
+                actions: [
+                  FilledButton.tonalIcon(
+                    onPressed: _addFiles,
+                    icon: const Icon(Icons.audio_file_rounded),
+                    label: const Text('Add music files'),
+                  ),
+                  FilledButton.tonalIcon(
+                    onPressed: _importing ? null : _import,
+                    icon: const Icon(Icons.link_rounded),
+                    label: const Text('Import from link'),
+                  ),
+                ],
+              ),
+            )
+          else ...[
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 20, 8, 6),
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Playlists',
+                        style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                    if (playlists.length > 1)
+                      PopupMenuButton<PlaylistSort>(
+                        tooltip: 'Sort playlists',
+                        initialValue: _sort,
+                        onSelected: (s) => setState(() => _sort = s),
+                        itemBuilder: (_) => [
+                          for (final s in PlaylistSort.values)
+                            PopupMenuItem(value: s, child: Text(s.label)),
+                        ],
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.sort_rounded, size: 18),
+                              const SizedBox(width: 4),
+                              Text(_sort.label),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
+            if (playlists.isEmpty)
+              SliverToBoxAdapter(
+                child: EmptyState(
+                  icon: Icons.queue_music_rounded,
+                  title: 'No playlists yet',
+                  text: 'Create one, save an album, or import a playlist from a link.',
+                  actions: [
+                    FilledButton.tonalIcon(
+                      onPressed: _newPlaylist,
+                      icon: const Icon(Icons.add_rounded),
+                      label: const Text('New playlist'),
+                    ),
+                  ],
+                ),
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverGrid(
+                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 200,
+                    mainAxisSpacing: 14,
+                    crossAxisSpacing: 14,
+                    childAspectRatio: 0.78,
+                  ),
+                  delegate: SliverChildBuilderDelegate(
+                    (context, i) => _PlaylistCard(playlists[i]),
+                    childCount: playlists.length,
+                  ),
+                ),
+              ),
+          ],
+          // Room for the mini player and navigation bar.
+          const SliverToBoxAdapter(child: SizedBox(height: bottomSpace)),
         ],
       );
     },
   );
+}
+
+/// The library's sections as one card of tiles.
+class _Collection extends StatelessWidget {
+  const _Collection();
+
+  @override
+  Widget build(BuildContext context) {
+    final songs = library.allSongs.length;
+    final tiles = <(IconData, String, String, VoidCallback)>[
+      (
+        Icons.phone_android_rounded,
+        'On this phone',
+        '${library.local.length}',
+        () => openLocal(context),
+      ),
+      (
+        Icons.download_for_offline_rounded,
+        'Downloads',
+        '${downloads.done.length}',
+        () => openDownloads(context),
+      ),
+      (Icons.music_note_rounded, 'Songs', '$songs', () => openSongs(context)),
+      (
+        Icons.album_rounded,
+        'Albums',
+        '${library.albumCount}',
+        () => openGroups(context, 'Albums', (t) => t.album),
+      ),
+      (
+        Icons.person_rounded,
+        'Artists',
+        '${library.artistCount}',
+        () => openGroups(context, 'Artists', mainArtist, round: true),
+      ),
+      (
+        Icons.history_rounded,
+        'Recently played',
+        '${library.recent.length}',
+        () => _openList(context, 'Recently played', () => library.recent, null),
+      ),
+      (
+        Icons.trending_up_rounded,
+        'Most played',
+        '${library.mostPlayed.length}',
+        () => _openList(context, 'Most played', () => library.mostPlayed, null),
+      ),
+      (
+        Icons.auto_awesome_rounded,
+        'LOOP Wrapped',
+        'Your stats',
+        () =>
+            Navigator.of(context)
+                .push(MaterialPageRoute<void>(builder: (_) => const WrappedPage())),
+      ),
+    ];
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: GlassBox(
+        radius: 26,
+        padding: const EdgeInsets.all(12),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Column(
+            children: [
+              _LikedBanner(count: library.liked.length),
+              const SizedBox(height: 10),
+              LayoutBuilder(
+                builder: (context, box) {
+                  final columns = box.maxWidth > 560 ? 4 : 2;
+                  final w = (box.maxWidth - 8 * (columns - 1)) / columns;
+                  return Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final (icon, label, count, tap) in tiles)
+                        SizedBox(width: w, child: _CollectionTile(icon, label, count, tap)),
+                    ],
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LikedBanner extends StatelessWidget {
+  const _LikedBanner({required this.count});
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final r = BorderRadius.circular(18 * look.n('corner'));
+    return Material(
+      borderRadius: r,
+      clipBehavior: Clip.antiAlias,
+      color: Colors.transparent,
+      child: Ink(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [
+              scheme.primary.withValues(alpha: 0.55),
+              scheme.primary.withValues(alpha: 0.16),
+            ],
+          ),
+        ),
+        child: InkWell(
+          onTap: () => openLiked(context),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 12, 16),
+            child: Row(
+              children: [
+                Icon(Icons.favorite_rounded, color: scheme.onSurface, size: 30),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Liked songs',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+                      ),
+                      Text(
+                        count == 1 ? '1 song' : '$count songs',
+                        style: TextStyle(color: scheme.onSurface.withValues(alpha: 0.75)),
+                      ),
+                    ],
+                  ),
+                ),
+                if (count > 0)
+                  IconButton.filled(
+                    tooltip: 'Play liked songs',
+                    onPressed: () => player.playAll(library.liked),
+                    icon: const Icon(Icons.play_arrow_rounded),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CollectionTile extends StatelessWidget {
+  const _CollectionTile(this.icon, this.label, this.count, this.onTap);
+  final IconData icon;
+  final String label, count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final r = BorderRadius.circular(16 * look.n('corner'));
+    return Material(
+      color: scheme.onSurface.withValues(alpha: 0.06),
+      borderRadius: r,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 10, 12),
+          child: Row(
+            children: [
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: SizedBox.square(
+                  dimension: 38,
+                  child: Icon(icon, size: 21, color: scheme.primary),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                    ),
+                    Text(
+                      count,
+                      maxLines: 1,
+                      style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PlaylistCard extends StatelessWidget {
+  const _PlaylistCard(this.p);
+  final Playlist p;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return InkWell(
+      borderRadius: BorderRadius.circular(18),
+      onTap: () => openPlaylist(context, p),
+      child: LayoutBuilder(
+        builder: (context, box) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            PlaylistCover(p, size: box.maxWidth, radius: 18),
+            const SizedBox(height: 8),
+            Text(
+              p.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w800),
+            ),
+            Text(
+              p.tracks.length == 1 ? '1 song' : '${p.tracks.length} songs',
+              style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// Looks up covers for playlists that have none.

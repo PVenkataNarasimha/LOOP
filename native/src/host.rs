@@ -242,6 +242,22 @@ mod tests {
     }
 
     #[test]
+    fn download_commands_keep_their_shape() {
+        use crate::api::plugin::commands::{ContentResolverCommand, PluginResponse};
+        let mut v = json!({"GetDownloads": {"id": "a.b::12"}});
+        strip_prefix(&mut v, "a.b::");
+        let c: ContentResolverCommand = serde_json::from_value(v).unwrap();
+        assert!(matches!(c, ContentResolverCommand::GetDownloads { ref id } if id == "12"));
+        let c: ContentResolverCommand = serde_json::from_value(json!("GetCapabilities")).unwrap();
+        assert!(matches!(c, ContentResolverCommand::GetCapabilities));
+        // A plugin without the export answers null, which the app reads as "no downloads".
+        let r = serde_json::to_value(PluginResponse::Downloads(None)).unwrap();
+        assert_eq!(r, json!({"type": "Downloads", "data": null}));
+        let r = serde_json::to_value(PluginResponse::Capabilities { downloads: true }).unwrap();
+        assert_eq!(r, json!({"type": "Capabilities", "data": {"downloads": true}}));
+    }
+
+    #[test]
     fn reports_bad_json() {
         assert!(call("{").contains("error"));
     }

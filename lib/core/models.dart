@@ -87,6 +87,9 @@ class Entry {
   final String? art;
   final Track? track;
 
+  /// The plugin that returned it: the part of the id before "::".
+  String get source => id.contains('::') ? id.substring(0, id.indexOf('::')) : '';
+
   static Entry? fromPlugin(dynamic item) {
     if (item is! Map) return null;
     final d = (item['data'] as Map?)?.cast<String, dynamic>();
@@ -296,6 +299,65 @@ String _norm(String s) => s
     .replaceAll(RegExp(r'[\(\[].*?[\)\]]'), ' ')
     .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
     .trim();
+
+/// The same song from any source: its normalised title and first artist.
+///
+/// Ids differ between sources (and "match::" ids change once matched), so
+/// statistics, de-duplication and recommendations group songs by this key.
+String songKey(Track t) {
+  final title = _norm(t.title);
+  final artist = _norm(mainArtist(t) ?? '');
+  return title.isEmpty ? t.id : '$artist|$title';
+}
+
+/// Keeps the first of each song, by [songKey].
+List<Track> uniqueSongs(Iterable<Track> tracks) {
+  final seen = <String>{};
+  return [
+    for (final t in tracks)
+      if (seen.add(songKey(t))) t,
+  ];
+}
+
+/// True when [candidate] is very likely the same recording as [wanted]: the
+/// title matches, an artist is shared and, when both are known, the lengths
+/// agree. Checked before a song from another source is played in its place.
+bool sameSong(Track wanted, Track candidate) {
+  final a = _songTitle(wanted), b = _songTitle(candidate);
+  if (a.isEmpty || a != b) return false;
+  final wa = _norm(wanted.artist).split(' ').toSet()..remove('');
+  final ca = _norm(candidate.artist).split(' ').toSet()..remove('');
+  if (wa.isNotEmpty && wa.intersection(ca).isEmpty) return false;
+  final x = wanted.durationMs, y = candidate.durationMs;
+  if (x != null && y != null && x > 0 && y > 0 && (x - y).abs() > 15000) return false;
+  return true;
+}
+
+/// The normalised title without a leading "Artist - " that video sources
+/// put in front ("Daft Punk - One More Time (Official Video)").
+String _songTitle(Track t) {
+  final m = RegExp(r'^(.+?)\s+[-–—]\s+(.+)$').firstMatch(t.title);
+  if (m != null) {
+    final before = _norm(m[1]!).split(' ').toSet()..remove('');
+    final artist = _norm(t.artist).split(' ').toSet()..remove('');
+    if (before.isNotEmpty && artist.containsAll(before)) return _norm(m[2]!);
+  }
+  return _norm(t.title);
+}
+
+/// The song's title for searching other sources: without a leading
+/// "Artist - " and without bracketed extras such as "(Official Video)".
+String searchTitle(Track t) {
+  var title = t.title;
+  final m = RegExp(r'^(.+?)\s+[-–—]\s+(.+)$').firstMatch(title);
+  if (m != null) {
+    final before = _norm(m[1]!).split(' ').toSet()..remove('');
+    final artist = _norm(t.artist).split(' ').toSet()..remove('');
+    if (before.isNotEmpty && artist.containsAll(before)) title = m[2]!;
+  }
+  final clean = title.replaceAll(RegExp(r'[\(\[].*?[\)\]]'), ' ').replaceAll(RegExp(r'\s+'), ' ');
+  return clean.trim().isEmpty ? t.title : clean.trim();
+}
 
 /// Scores how well [candidate] matches [wanted]; higher is better.
 double matchScore(Track wanted, Track candidate) {

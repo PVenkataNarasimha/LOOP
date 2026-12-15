@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -76,6 +77,23 @@ class Look extends ChangeNotifier {
   /// True until a performance mode has been chosen or suggested.
   bool perfUnset = false;
 
+  /// The screen's refresh rate, the mode suggested for this phone and its
+  /// name, read at start-up.
+  double refreshRate = 60;
+  PerfMode? suggested;
+  String device = '';
+
+  /// Balanced and Battery saver draw at most 60 frames a second. On a 90 or
+  /// 120 Hz screen (most Samsung Galaxy phones) that halves the drawing work,
+  /// which is where most of the stutter on mid-range phones comes from.
+  bool get capFrames => perf != PerfMode.high && refreshRate > 61;
+
+  void applyFrameRate() {
+    const MethodChannel('loop/power')
+        .invokeMethod<void>('frameRate', capFrames ? 60.0 : 0.0)
+        .catchError((Object e) => debugPrint('LOOP: frame rate unchanged: $e'));
+  }
+
   // ---- What the performance settings allow ------------------------------------
 
   /// Blur strength multiplier for glass; 0 draws glass without blur.
@@ -129,6 +147,7 @@ class Look extends ChangeNotifier {
   }
 
   void _savePerf() {
+    applyFrameRate();
     _prefs?.setString('look.perf', perf.name);
     _prefs?.setString('look.motion', motion.name);
     _prefs?.setString('look.art', art.name);

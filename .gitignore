@@ -54,3 +54,6 @@ app.*.map.json
 *.jks
 *.keystore
 key.properties
+
+# Gradle output outside the Flutter build folder
+/android/build/

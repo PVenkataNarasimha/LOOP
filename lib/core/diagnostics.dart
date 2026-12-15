@@ -9,9 +9,20 @@ import '../ui/look.dart';
 ///
 /// Memory and processor count are a rough guide only, so this is a starting
 /// point the user can change, never a fixed rule.
-PerfMode suggestPerf({required bool lowRam, required int totalMb, required int cores}) {
+PerfMode suggestPerf({
+  required bool lowRam,
+  required int totalMb,
+  required int cores,
+  double refreshRate = 60,
+  int memoryClass = 0,
+}) {
   if (lowRam || totalMb < 3000 || cores <= 4) return PerfMode.saver;
   if (totalMb < 6000) return PerfMode.balanced;
+  // A 90 or 120 Hz screen redraws glass up to twice as often; only phones
+  // with plenty of memory (flagships) keep full effects there.
+  if (refreshRate > 61 && totalMb < 7500) return PerfMode.balanced;
+  // A small per-app memory allowance means large artwork is dropped often.
+  if (memoryClass > 0 && memoryClass < 192) return PerfMode.balanced;
   return PerfMode.high;
 }
 

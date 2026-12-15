@@ -45,7 +45,12 @@ fn main() {
                 if let Some(t) = r["ok"]["data"]["items"][0]["data"]["id"].as_str() {
                     let s = req(id, "ContentResolver", json!({"GetStreams":{"id":t}}));
                     println!("   streams: {}", s["ok"]["data"].as_array().map_or(0, |x| x.len()));
+                    // Optional export: older plugins answer null and keep streaming.
+                    let d = req(id, "ContentResolver", json!({"GetDownloads":{"id":t}}));
+                    println!("   download links: {}", d["ok"]["data"]);
                 }
+                let c = req(id, "ContentResolver", json!("GetCapabilities"));
+                println!("   exports get-downloads: {}", c["ok"]["data"]["downloads"]);
                 req(id, "ContentResolver", json!("GetHomeSections"));
             }
             "chart-provider" => {

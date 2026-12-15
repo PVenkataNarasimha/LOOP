@@ -64,6 +64,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
     });
     _audio.processingStateStream.listen((s) {
       if (s == ProcessingState.completed && !resolving.value) _finished();
+      _watchStall(s);
     });
     // Keeps the saved position fresh in case Android ends the app while playing.
     Timer.periodic(const Duration(seconds: 30), (_) {
@@ -84,6 +85,50 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   final PluginManager plugins;
   final Library library;
 
+  /// The saved file of a song, when it was downloaded; set by the app.
+  String? Function(Track)? offlineFile;
+
+  /// Songs to add when the queue runs out, and whether to add them; set by
+  /// the app from the recommendation settings.
+  Future<List<Track>> Function(Track current, List<Track> queue)? suggest;
+  bool Function() autoQueue = () => false;
+
+  // ---- Recovery ---------------------------------------------------------------
+
+  /// Where the song playing now comes from, when that is not its own source:
+  /// "Downloaded", or the name of a source standing in for a broken one.
+  final playingFrom = ValueNotifier<String?>(null);
+
+  /// What has been tried for the song that is failing.
+  _Recovery? _rec;
+
+  /// Songs found in another source after their own failed, by original id.
+  /// Kept for the session, so the queue does not search again.
+  final Map<String, Track> _standIns = {};
+
+  Timer? _stall;
+
+  /// A stream that keeps loading or buffering this long is treated as broken.
+  static const stallLimit = Duration(seconds: 25);
+
+  void _watchStall(ProcessingState s) {
+    final waiting = s == ProcessingState.loading || s == ProcessingState.buffering;
+    if (!waiting || resolving.value || !(_audio.playing || _starting)) {
+      _stall?.cancel();
+      _stall = null;
+      return;
+    }
+    final gen = _generation;
+    _stall ??= Timer(stallLimit, () {
+      _stall = null;
+      final now = _audio.processingState;
+      if (gen != _generation || resolving.value) return;
+      if (now == ProcessingState.loading || now == ProcessingState.buffering) {
+        _onError(TimeoutException('The song stopped loading'));
+      }
+    });
+  }
+
   /// Android's equalizer, applied to everything LOOP plays.
   final equalizer = AndroidEqualizer();
   late final _audio = AudioPlayer(
@@ -99,19 +144,58 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   DateTime? _since;
   Track? _sinceTrack;
 
+  /// Time heard of the song playing now, and whether it was counted as a play.
+  Duration _heard = Duration.zero;
+  bool _counted = false;
+  Timer? _countTimer;
+
   /// Starts timing the song that is playing now.
   void _startClock() {
+    _countTimer?.cancel();
     if (!_audio.playing || !_loaded || _remote != null && _audio.volume == 0) return;
     _since = DateTime.now();
     _sinceTrack = current.value;
+    // Checks again when 30 seconds will have been heard.
+    if (!_counted) {
+      final left = const Duration(seconds: 30) - _heard;
+      _countTimer = Timer(
+        left < const Duration(seconds: 1) ? const Duration(seconds: 1) : left,
+        () {
+          _account();
+          _startClock();
+        },
+      );
+    }
   }
 
-  /// Adds the time since [_startClock] to the song's listening time.
+  /// Adds the time since [_startClock] to the song's listening time, and
+  /// counts a play once [heardEnough] of it was heard.
   void _account() {
     final since = _since, t = _sinceTrack;
     _since = null;
     _sinceTrack = null;
-    if (since != null && t != null) library.addListened(t, DateTime.now().difference(since), since);
+    if (since == null || t == null) return;
+    final d = DateTime.now().difference(since);
+    if (t.id == current.value?.id) {
+      _heard += d;
+      if (!_counted && heardEnough(_heard, _audio.duration ?? _length(t))) {
+        _counted = true;
+        library.addPlay(t, since);
+      }
+    }
+    library.addListened(t, d, since);
+  }
+
+  Duration? _length(Track t) => t.durationMs == null ? null : Duration(milliseconds: t.durationMs!);
+
+  /// Called before moving away from the song playing now: a song left early
+  /// counts as skipped, which recommendations take into account.
+  void _leaving() {
+    final t = current.value;
+    if (t == null || !_loaded || _remote != null) return;
+    _account();
+    if (!_counted && _heard > const Duration(seconds: 1)) library.addSkip(t);
+    if (_audio.playing) _startClock();
   }
 
   final current = ValueNotifier<Track?>(null);
@@ -123,7 +207,6 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   int index = -1;
   int _generation = 0;
   int _failures = 0;
-  bool _retried = false;
   List<Track> _ordered = [];
   final _bump = ValueNotifier<int>(0);
   String? _loadedId;
@@ -345,7 +428,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
     title: t.title,
     artist: t.artist,
     album: t.album,
-    artUri: t.art == null ? null : Uri.tryParse(t.art!),
+    artUri: artUri(t.art),
     duration: t.durationMs == null ? null : Duration(milliseconds: t.durationMs!),
   );
 
@@ -355,6 +438,8 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
       _say('Added to the LAN queue: ${list[start].title}');
       return;
     }
+    _leaving();
+    _rec = null;
     list = list.map(_mine).toList();
     _radio = false;
     _ordered = List.of(list);
@@ -380,29 +465,48 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
 
   /// True while the queue came from radio, so it keeps itself going.
   bool _radio = false;
-  bool _extending = false;
 
+  /// Adds [more] to the end of the queue, leaving out songs already in it
+  /// (by id, or the same song from another source).
   void _append(List<Track> more) {
     final have = {for (final q in tracks.value) q.id};
-    final extra = more.where((m) => have.add(m.id)).map(_mine).toList();
+    final songs = {for (final q in tracks.value) songKey(q)};
+    final extra = more.where((m) => have.add(m.id) && songs.add(songKey(m))).map(_mine).toList();
     if (extra.isEmpty) return;
     tracks.value = [...tracks.value, ...extra];
     _ordered = [..._ordered, ...extra];
     _publish();
   }
 
-  /// Adds more similar songs when a radio queue is nearly finished.
-  Future<void> _keepGoing() async {
-    if (!_radio || _extending || _remote != null || repeat.value != Repeat.off) return;
-    if (index < tracks.value.length - 3) return;
-    _extending = true;
+  /// When the queue is nearly finished, adds songs like the one playing: from
+  /// radio for a radio queue, otherwise from recommendations when they are
+  /// turned on. Nothing is added while a song or the whole queue repeats.
+  Future<void> _keepGoing() {
+    if (_extension case final running?) return running;
+    if (_remote != null || repeat.value != Repeat.off) return Future.value();
+    final auto = autoQueue() && suggest != null;
+    if (!_radio && !auto) return Future.value();
+    if (index < tracks.value.length - 2) return Future.value();
+    final now = current.value;
+    if (now == null) return Future.value();
+    return _extension = _extend(now, auto).whenComplete(() => _extension = null);
+  }
+
+  /// Finding more songs; skipping at the end of the queue waits for it.
+  Future<void>? _extension;
+
+  Future<void> _extend(Track now, bool auto) async {
     try {
-      final seed = tracks.value.last;
-      _append(await plugins.radio(seed, want: 20));
-    } catch (_) {
-      // Try again at the next song.
-    } finally {
-      _extending = false;
+      final last = tracks.value.last;
+      final more = _radio && plugins.loaded[last.source] == 'content-resolver'
+          ? await plugins.radio(last, want: 20)
+          : auto
+          ? await suggest!(now, tracks.value)
+          : const <Track>[];
+      // The queue may have changed while suggestions were found.
+      if (current.value?.id == now.id) _append(more);
+    } catch (e) {
+      debugPrint('LOOP: no songs to add to the queue: $e');
     }
   }
 
@@ -451,7 +555,9 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   Future<void> jumpTo(int i) async {
     if (i < 0 || i >= tracks.value.length) return;
     if (_sent('jump', {'id': tracks.value[i].id})) return;
+    if (i != index) _leaving();
     _failures = 0;
+    _rec = null;
     await _start(i);
   }
 
@@ -475,7 +581,14 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   void cycleRepeat() =>
       repeat.value = Repeat.values[(repeat.value.index + 1) % Repeat.values.length];
 
-  Future<void> _start(int i, {Duration at = Duration.zero, bool autoplay = true}) async {
+  /// Loads song [i] and plays it when [autoplay]. [again] restarts the same
+  /// song while recovering from a failure, keeping what was already tried.
+  Future<void> _start(
+    int i, {
+    Duration at = Duration.zero,
+    bool autoplay = true,
+    bool again = false,
+  }) async {
     if (i < 0 || i >= tracks.value.length) return;
     _account();
     final gen = ++_generation;
@@ -483,9 +596,16 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
     index = i;
     _loadedId = null;
     _resumeAt = at;
+    _stall?.cancel();
+    _stall = null;
     // Set before the pause below, so Android never sees a gap between songs.
     _starting = autoplay;
-    if (at == Duration.zero) _retried = false;
+    if (!again) {
+      _heard = Duration.zero;
+      _counted = false;
+      if (_rec?.id != t.id) _rec = null;
+    }
+    final rec = _rec ??= _Recovery(t.id);
     current.value = t;
     error.value = null;
     resolving.value = true;
@@ -493,16 +613,26 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
     _publish();
     try {
       await _audio.pause();
+      final file = rec.noFile ? null : offlineFile?.call(t);
+      rec.fromFile = false;
       if (t.isLocal) {
-        await _audio.setFilePath(t.id.substring('local::'.length), initialPosition: at);
+        playingFrom.value = null;
+        await _audio
+            .setFilePath(t.id.substring('local::'.length), initialPosition: at)
+            .timeout(loadLimit);
+      } else if (file != null) {
+        // A downloaded song plays from its file, with or without internet.
+        rec.fromFile = true;
+        playingFrom.value = 'Downloaded';
+        await _audio.setFilePath(file, initialPosition: at).timeout(loadLimit);
       } else {
-        final s = await plugins.stream(t);
+        final stand = _standIns[t.id];
+        final s = await plugins.stream(stand ?? t).timeout(resolveLimit);
         if (gen != _generation) return;
-        await _audio.setUrl(
-          s.url,
-          headers: s.headers.isEmpty ? null : s.headers,
-          initialPosition: at,
-        );
+        playingFrom.value = stand == null ? null : plugins.nameOf(stand.source);
+        await _audio
+            .setUrl(s.url, headers: s.headers.isEmpty ? null : s.headers, initialPosition: at)
+            .timeout(loadLimit);
       }
       if (gen != _generation) return;
       final d = _audio.duration;
@@ -518,26 +648,79 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
       unawaited(_keepGoing());
     } catch (e) {
       if (gen != _generation || e is PlayerInterruptedException) return;
-      resolving.value = false;
-      error.value = e is PluginException ? '$e' : 'Could not play "${t.title}"';
-      debugPrint('LOOP: ${t.id} failed: $e');
-      // Skip a broken song, but stop instead of racing through the queue.
-      final skip = _starting && _remote == null && ++_failures < 3 && i + 1 < tracks.value.length;
-      if (!skip) _starting = false;
-      _publish();
-      if (skip) {
-        await Future<void>.delayed(const Duration(seconds: 2));
-        if (gen == _generation) await _start(i + 1);
+      await _recover(i, t, e, gen, at);
+    }
+  }
+
+  /// How long a source may take to give a link, and the audio to load.
+  static const resolveLimit = Duration(seconds: 30), loadLimit = Duration(seconds: 25);
+
+  /// After song [i] failed: tries its source once more for a passing
+  /// failure, then the same song from another enabled source (checked with
+  /// [sameSong]), then moves on to the next song. Every step is limited, so
+  /// a broken song never holds up the player.
+  Future<void> _recover(int i, Track t, Object e, int gen, Duration at) async {
+    final rec = _rec ??= _Recovery(t.id);
+    final why = failureReason(e, t);
+    debugPrint('LOOP: ${t.id} failed (${rec.steps}): $e');
+    rec.steps++;
+    // A saved file that does not play: use the source instead.
+    if (rec.fromFile && !rec.noFile) {
+      rec.noFile = true;
+      return _start(i, at: at, autoplay: _starting, again: true);
+    }
+    if (isTemporaryFailure(e) && rec.retries < 1) {
+      rec.retries++;
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      if (gen != _generation) return;
+      return _start(i, at: at, autoplay: _starting, again: true);
+    }
+    if (!t.isLocal && _remote == null && rec.lookups < 2) {
+      rec.lookups++;
+      rec.tried.add((_standIns[t.id] ?? t).source);
+      Track? other;
+      try {
+        other = await plugins
+            .alternative(t, exclude: rec.tried)
+            .timeout(const Duration(seconds: 40));
+      } catch (_) {
+        other = null;
       }
+      if (gen != _generation) return;
+      if (other != null) {
+        _standIns[t.id] = other;
+        rec.tried.add(other.source);
+        _say('Playing "${t.title}" from ${plugins.nameOf(other.source)}');
+        return _start(i, at: at, autoplay: _starting, again: true);
+      }
+    }
+    resolving.value = false;
+    error.value = why;
+    // Skip a broken song, but stop instead of racing through the queue.
+    final skip = _starting && _remote == null && ++_failures < 4 && i + 1 < tracks.value.length;
+    _say(skip ? 'Skipped "${t.title}": $why' : why);
+    if (!skip) _starting = false;
+    _publish();
+    if (skip) {
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      if (gen == _generation) await _start(i + 1);
     }
   }
 
   void _onError(Object e) {
     debugPrint('LOOP: playback error: $e');
-    // Most mid-song errors are expired links: fetch a new one once.
-    if (resolving.value || _retried || current.value == null) return;
-    _retried = true;
-    _start(index, at: _audio.position + const Duration(milliseconds: 1));
+    final t = current.value;
+    if (resolving.value || t == null) return;
+    final rec = _rec ??= _Recovery(t.id);
+    final at = _audio.position + const Duration(milliseconds: 1);
+    // Most errors in the middle of a song are expired links: fetch a new one.
+    if (rec.midSong < 2) {
+      rec.midSong++;
+      _start(index, at: at, autoplay: _audio.playing || _starting, again: true);
+      return;
+    }
+    _starting = _audio.playing || _starting;
+    _recover(index, t, e, _generation, at);
   }
 
   void _finished() {
@@ -556,6 +739,10 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
     }
     if (_remote != null) return; // The host moves on.
     if (repeat.value == Repeat.one) {
+      // Each time round is its own play.
+      _account();
+      _heard = Duration.zero;
+      _counted = false;
       _audio.seek(Duration.zero);
       _audio.play();
     } else {
@@ -573,7 +760,9 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
         _starting = true;
         _publish();
       } else {
+        // Pressing play on a failed song tries everything again.
         _failures = 0;
+        _rec = null;
         await _start(index, at: _resumeAt);
       }
       return;
@@ -607,6 +796,12 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
   @override
   Future<void> skipToNext() async {
     if (_sent('next')) return;
+    _leaving();
+    _rec = null;
+    if (index + 1 >= tracks.value.length && repeat.value == Repeat.off) {
+      // The end of the queue: suggestions may still be on their way.
+      await _keepGoing().timeout(const Duration(seconds: 15), onTimeout: () {});
+    }
     if (index + 1 < tracks.value.length) {
       await _start(index + 1);
     } else if (repeat.value == Repeat.all && tracks.value.isNotEmpty) {
@@ -624,6 +819,8 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
     if (position > const Duration(seconds: 4) || index <= 0) {
       await seek(Duration.zero);
     } else {
+      _leaving();
+      _rec = null;
       await _start(index - 1);
     }
   }
@@ -727,4 +924,54 @@ readSession(Json j) {
     shuffled: j['shuffled'] == true,
     repeat: Repeat.values.asNameMap()[j['repeat']] ?? Repeat.off,
   );
+}
+
+/// What has been tried for one failing song.
+class _Recovery {
+  _Recovery(this.id);
+  final String id;
+
+  /// Sources tried so far, so none is asked twice.
+  final Set<String> tried = {};
+  int retries = 0, lookups = 0, midSong = 0, steps = 0;
+
+  /// Whether the failed attempt played a saved file, and whether to skip it.
+  bool fromFile = false, noFile = false;
+}
+
+/// True for failures worth one more try with the same source: time-outs,
+/// dropped connections and server errors, not "this song is not available".
+bool isTemporaryFailure(Object e) {
+  if (e is TimeoutException || e is SocketException || e is HttpException) return true;
+  if (e is PlayerException) {
+    // ExoPlayer reports network trouble with codes 2000 to 2999.
+    final c = e.code;
+    return c >= 2000 && c < 3000;
+  }
+  final s = '$e'.toLowerCase();
+  return s.contains('timed out') ||
+      s.contains('timeout') ||
+      s.contains('connection') ||
+      s.contains('network') ||
+      RegExp(r'\b5\d\d\b').hasMatch(s);
+}
+
+/// A short reason for the listener, from what went wrong with [t].
+String failureReason(Object e, Track t) {
+  if (e is TimeoutException) return '"${t.title}" took too long to load';
+  if (e is SocketException) return 'No internet connection';
+  if (e is PluginException) return '$e';
+  if (e is PlayerException) {
+    final c = e.code;
+    if (c >= 2000 && c < 3000) return 'The connection failed while loading "${t.title}"';
+    if (c >= 3000 && c < 5000) return 'The audio of "${t.title}" could not be read';
+  }
+  return 'Could not play "${t.title}"';
+}
+
+/// A cover's address for Android's media notification, which needs a URI.
+Uri? artUri(String? art) {
+  if (art == null || art.isEmpty) return null;
+  if (art.startsWith('http')) return Uri.tryParse(art);
+  return Uri.file(art);
 }

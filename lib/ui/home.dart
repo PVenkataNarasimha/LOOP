@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/models.dart';
+import 'downloads_page.dart';
 import 'glass.dart';
 import 'logo.dart';
 import 'jam_page.dart';
@@ -30,7 +31,8 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   Future<List<Section>>? _home;
   Future<List<Chart>>? _charts;
-  Future<List<Track>>? _similar;
+  Future<List<Track>>? _similar, _forYou;
+  Future<(String, List<Track>)?>? _artist;
   Track? _seed;
   String _key = '';
   HomeFilter _filter = HomeFilter.all;
@@ -65,7 +67,9 @@ class _HomeScreenState extends State<HomeScreen> {
       _seed = library.recent
           .where((t) => plugins.loaded[t.source] == 'content-resolver')
           .firstOrNull;
-      _similar = _seed == null ? null : plugins.radio(_seed!, want: 15);
+      _similar = _seed == null ? null : recommender.similar(_seed!, want: 15);
+      _forYou = recommender.forYou();
+      _artist = recommender.fromTopArtist();
     });
     try {
       await _home;
@@ -74,12 +78,25 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Pull to refresh asks the sources again instead of using kept suggestions.
+  Future<void> _refresh() {
+    recommender.forget();
+    return _reload();
+  }
+
   bool _show(HomeFilter f, [String? flag]) =>
       _filter == f || (_filter == HomeFilter.all && (flag == null || look.on(flag)));
 
+  static String greeting(DateTime now) => switch (now.hour) {
+    >= 5 && < 12 => 'Good morning',
+    >= 12 && < 17 => 'Good afternoon',
+    >= 17 && < 22 => 'Good evening',
+    _ => 'Good night',
+  };
+
   @override
   Widget build(BuildContext context) => RefreshIndicator(
-    onRefresh: _reload,
+    onRefresh: _refresh,
     child: ListenableBuilder(
       listenable: Listenable.merge([look, library]),
       builder: (context, _) => ListView(
@@ -87,9 +104,27 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           if (look.on('title'))
             const Padding(
-              padding: EdgeInsets.fromLTRB(20, 14, 20, 6),
-              child: Align(alignment: Alignment.centerLeft, child: LoopLogo(height: 52)),
+              padding: EdgeInsets.fromLTRB(20, 14, 20, 0),
+              child: Align(alignment: Alignment.centerLeft, child: LoopLogo(height: 44)),
             ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 8, 0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    greeting(DateTime.now()),
+                    style: const TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -0.6,
+                    ),
+                  ),
+                ),
+                const JamButton(),
+              ],
+            ),
+          ),
           _chips(),
           ListenableBuilder(
             listenable: updater,
@@ -98,37 +133,30 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           if (_show(HomeFilter.playlists, 'quick')) _playlists(),
           if (_show(HomeFilter.recents, 'recent')) _recents(),
-          if (_show(HomeFilter.forYou, 'sections')) ..._forYou(),
+          if (_show(HomeFilter.forYou, 'sections')) ..._personal(),
+          if (_show(HomeFilter.recents, 'recent') && _filter == HomeFilter.all)
+            _shelf('Your most played', library.mostPlayed),
+          if (_show(HomeFilter.forYou, 'sections')) _discoveries(),
           if (_show(HomeFilter.charts, 'charts')) _chartShelf(),
         ],
       ),
     ),
   );
 
-  Widget _chips() => Padding(
-    padding: const EdgeInsets.fromLTRB(0, 12, 8, 8),
+  Widget _chips() => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
     child: Row(
       children: [
-        Expanded(
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: [
-                for (final f in HomeFilter.values)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: FilterPill(
-                      label: f.label,
-                      selected: f == _filter,
-                      onTap: () => setState(() => _filter = f),
-                    ),
-                  ),
-              ],
+        for (final f in HomeFilter.values)
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: FilterPill(
+              label: f.label,
+              selected: f == _filter,
+              onTap: () => setState(() => _filter = f),
             ),
           ),
-        ),
-        const JamButton(),
       ],
     ),
   );
@@ -143,6 +171,12 @@ class _HomeScreenState extends State<HomeScreen> {
         icon: Icons.favorite_rounded,
         onTap: () => openLiked(context),
       ),
+      if (downloads.done.isNotEmpty)
+        QuickTile(
+          title: 'Downloads',
+          icon: Icons.download_for_offline_rounded,
+          onTap: () => openDownloads(context),
+        ),
       if (library.local.isNotEmpty)
         QuickTile(
           title: 'On this phone',
@@ -156,13 +190,8 @@ class _HomeScreenState extends State<HomeScreen> {
           onTap: () => openPlaylist(context, p),
         ),
     ];
-    if (!all) {
-      // Fill the grid with recent songs while there are few playlists.
-      for (final t in library.recent) {
-        if (tiles.length >= 6) break;
-        tiles.add(QuickTile(title: t.title, art: t.art, onTap: () => player.playAll([t])));
-      }
-    }
+    if (!all && tiles.length > 6) tiles.removeRange(6, tiles.length);
+    if (!all && tiles.length.isOdd && tiles.length > 1) tiles.removeLast();
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
       child: Column(
@@ -197,87 +226,103 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           for (final (i, t) in library.recent.indexed)
             TrackTile(t, onTap: () => player.playAll(library.recent, i)),
+          _shelf('Your most played', library.mostPlayed),
         ],
       );
     }
-    Widget shelf(String title, List<Track> list) => list.isEmpty
-        ? const SizedBox.shrink()
-        : Shelf(
-            title: title,
-            cards: [for (var i = 0; i < list.length && i < 20; i++) _trackCard(list, i)],
-          );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        shelf('Recently played', library.recent),
-        shelf('Most played', library.mostPlayed),
-        shelf('Recently added', library.local),
-        shelf('Liked songs', library.liked),
-      ],
-    );
+    return _shelf('Recently played', library.recent);
   }
 
-  /// Plays [list] from song [i], so the rest of the shelf follows it.
-  WidgetBuilder _trackCard(List<Track> list, int i) =>
-      (_) => EntryCard(
-        Entry(EntryKind.track, list[i].id, list[i].title, list[i].artist, list[i].art, list[i]),
-        onTap: () => player.playAll(list.take(20).toList(), i),
-      );
+  Widget _shelf(String title, List<Track> list, {bool radio = false}) => list.isEmpty
+      ? const SizedBox.shrink()
+      : Shelf(
+          title: title,
+          cards: [
+            for (var i = 0; i < list.length && i < 20; i++)
+              (_) => EntryCard(
+                Entry(
+                  EntryKind.track,
+                  list[i].id,
+                  list[i].title,
+                  list[i].artist,
+                  list[i].art,
+                  list[i],
+                ),
+                onTap: () => radio
+                    ? player.playWithRadio(list[i])
+                    : player.playAll(list.take(20).toList(), i),
+              ),
+          ],
+        );
+
+  /// A shelf filled by a search for suggestions; nothing while it loads or
+  /// when there is nothing to suggest, so Home never shows empty boxes.
+  Widget _future(String title, Future<List<Track>>? f) => f == null
+      ? const SizedBox.shrink()
+      : FutureBuilder(
+          future: f,
+          builder: (context, s) => _shelf(title, s.data ?? const [], radio: true),
+        );
 
   // ---- Recommendations -------------------------------------------------------
 
-  List<Widget> _forYou() => [
-    if (_similar != null)
-      FutureBuilder(
-        future: _similar,
-        builder: (context, s) {
-          final list = (s.data ?? const <Track>[]).where((t) => t.id != _seed?.id).toList();
-          if (list.isEmpty) return const SizedBox.shrink();
-          return Shelf(
-            title: 'More like ${_seed!.title}',
-            cards: [
-              for (final t in list.take(20))
-                (_) => EntryCard(
-                  Entry(EntryKind.track, t.id, t.title, t.artist, t.art, t),
-                  onTap: () => player.playWithRadio(t),
-                ),
-            ],
-          );
-        },
-      ),
+  List<Widget> _personal() => [
     if (plugins.preferredSource == null)
-      Message(
-        'Add a music source to start listening.',
-        action: widget.openPlugins,
-        label: 'Open plugins',
+      EmptyState(
+        icon: Icons.extension_rounded,
+        title: 'Add a music source',
+        text:
+            'Install a music source plugin to search and stream, and Home will suggest music '
+            'from what you play. Your own files work without one.',
+        actions: [FilledButton(onPressed: widget.openPlugins, child: const Text('Open plugins'))],
       )
-    else
-      FutureBuilder(
-        future: _home,
-        builder: (context, s) {
-          if (s.connectionState != ConnectionState.done) {
-            return const Padding(
-              padding: EdgeInsets.all(48),
-              child: Center(child: CircularProgressIndicator()),
-            );
-          }
-          if (s.hasError) return Message('Could not load home.\n${s.error}', action: _reload);
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (final sec in s.data ?? <Section>[])
-                Shelf(
-                  title: sec.title,
-                  cards: [
-                    for (final e in sec.items)
-                      (_) => EntryCard(e, onTap: () => openEntry(context, e)),
-                  ],
-                ),
-            ],
-          );
-        },
-      ),
+    else ...[
+      _future('Recommended for you', _forYou),
+      if (_seed != null) _future('Because you played ${_seed!.title}', _similar),
+      if (_artist != null)
+        FutureBuilder(
+          future: _artist,
+          builder: (context, s) => s.data == null
+              ? const SizedBox.shrink()
+              : _shelf('More from ${s.data!.$1}', s.data!.$2, radio: true),
+        ),
+    ],
   ];
+
+  /// What the music source suggests, without its browse-by-category lists.
+  Widget _discoveries() {
+    if (plugins.preferredSource == null) return const SizedBox.shrink();
+    return FutureBuilder(
+      future: _home,
+      builder: (context, s) {
+        if (s.connectionState != ConnectionState.done) {
+          return const Padding(
+            padding: EdgeInsets.all(40),
+            child: Center(child: CircularProgressIndicator()),
+          );
+        }
+        if (s.hasError) {
+          return Message('Could not load new music.\n${s.error}', action: _reload);
+        }
+        final sections = s.data ?? const <Section>[];
+        if (sections.isEmpty) return const SizedBox.shrink();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // At most a few, so Home does not turn into an endless catalogue.
+            for (final (i, sec) in sections.take(_filter == HomeFilter.forYou ? 8 : 3).indexed)
+              Shelf(
+                title: i == 0 ? 'New discoveries · ${sec.title}' : sec.title,
+                cards: [
+                  for (final e in sec.items)
+                    (_) => EntryCard(e, onTap: () => openEntry(context, e)),
+                ],
+              ),
+          ],
+        );
+      },
+    );
+  }
 
   Widget _chartShelf() => FutureBuilder(
     future: _charts,

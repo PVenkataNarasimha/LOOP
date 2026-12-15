@@ -1985,6 +1985,26 @@ pub mod exports_data_source {
             .typed::<String, Result<Vec<StreamSource>, String>>()
     }
 
+    /// Optional export, added after the original interface: links the
+    /// plugin is permitted to hand out for saving a song to the device.
+    /// Older plugins do not export it; then this returns `Ok(None)` and the
+    /// plugin keeps working for streaming.
+    #[allow(clippy::type_complexity)]
+    pub fn get_get_downloads<T, E: backend::WasmEngine>(
+        instance: &Instance,
+        _store: &mut Store<T, E>,
+    ) -> Result<Option<TypedFunc<String, Result<Vec<StreamSource>, String>>>> {
+        let interface = instance
+            .exports()
+            .instance(&INTERFACE_NAME.try_into().unwrap())
+            .ok_or_else(|| anyhow!("Interface not found"))?;
+
+        match interface.func("get-downloads") {
+            None => Ok(None),
+            Some(f) => Ok(Some(f.typed::<String, Result<Vec<StreamSource>, String>>()?)),
+        }
+    }
+
     #[allow(clippy::type_complexity)]
     pub fn get_search<T, E: backend::WasmEngine>(
         instance: &Instance,

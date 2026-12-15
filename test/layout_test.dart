@@ -3,6 +3,9 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:loop/core/backup.dart';
+import 'package:loop/core/downloads.dart';
+import 'package:loop/core/recommend.dart';
+import 'package:loop/core/smart.dart';
 import 'package:loop/core/equalizer.dart';
 import 'package:loop/core/jam.dart';
 import 'package:loop/core/library.dart';
@@ -93,6 +96,11 @@ void main() {
     player = LoopPlayer(plugins, library);
     jam = Jam(player);
     equalizer = EqualizerSettings(player.equalizer);
+    downloads = DownloadManager(plugins, library);
+    await downloads.init(await Directory.systemTemp.createTemp('loop_test'));
+    smart = SmartDownloads(downloads, library);
+    recommender = Recommender(plugins, library);
+    await Future.wait([smart.init(), recommender.init()]);
     await look.init();
   });
 
@@ -116,8 +124,31 @@ void main() {
         await t.pump();
         await t.pump(const Duration(milliseconds: 600));
         await shot(t, '$name-$i');
+        // A song is playing and there is history, yet neither section shows.
+        expect(find.textContaining('Continue listening', skipOffstage: false), findsNothing);
+        expect(find.textContaining('Jump back in', skipOffstage: false), findsNothing);
       }
     }
+    // Search: one field, a source selector, and filters kept in a sheet.
+    await size(t, portrait);
+    await t.tap(
+      find.descendant(of: find.byType(LoopNavBar), matching: find.byIcon(Icons.search_rounded)),
+    );
+    await settle(t);
+    final search = find.byType(SearchScreen);
+    expect(find.descendant(of: search, matching: find.byType(TextField)), findsOneWidget);
+    expect(find.descendant(of: search, matching: find.byType(ChoiceChip)), findsNothing);
+    expect(find.byTooltip('Where to search'), findsOneWidget);
+    await t.tap(find.byTooltip('Filters'));
+    await settle(t);
+    expect(find.text('Only songs I can download'), findsOneWidget);
+    await shot(t, 'search-filters');
+    await t.tapAt(const Offset(20, 40));
+    await settle(t);
+    await t.tap(
+      find.descendant(of: find.byType(LoopNavBar), matching: find.byIcon(Icons.settings_rounded)),
+    );
+    await settle(t);
     final list = find
         .descendant(of: find.byType(SettingsScreen), matching: find.byType(Scrollable))
         .first;
@@ -129,9 +160,13 @@ void main() {
         'Playback',
         'Colours',
         'Home',
+        'Audio quality',
+        'Recommendations',
+        'Downloads',
+        'Smart downloads',
         'Performance',
-        'Backup',
-        'Data',
+        'Backup and restore',
+        'Storage and privacy',
         'Updates',
       ]) {
         final row = find.widgetWithText(ListTile, label);

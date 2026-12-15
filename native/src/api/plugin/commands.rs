@@ -32,6 +32,12 @@ pub enum ContentResolverCommand {
     GetStreams {
         id: String,
     },
+    /// Links for saving a song, from the optional `get-downloads` export.
+    GetDownloads {
+        id: String,
+    },
+    /// Which optional exports the plugin has.
+    GetCapabilities,
     Search {
         query: String,
         filter: ContentSearchFilter,
@@ -119,6 +125,9 @@ pub enum PluginResponse {
     ArtistDetails(ArtistDetails),
     PlaylistDetails(PlaylistDetails),
     Streams(Vec<StreamSource>),
+    /// `None` when the plugin has no `get-downloads` export.
+    Downloads(Option<Vec<StreamSource>>),
+    Capabilities { downloads: bool },
     Search(PagedMediaItems),
     MoreTracks(PagedTracks),
     MoreAlbums(PagedAlbums),

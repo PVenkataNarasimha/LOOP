@@ -16,6 +16,12 @@ terms of the services they connect to.
 - Pauses when headphones are unplugged and for calls or other apps' sound
 - Queue, shuffle, repeat, and radio that keeps itself going from a song
 - The queue and position are restored when LOOP is reopened
+- When a song will not play, LOOP retries once for passing network errors,
+  then tries the same song from another installed source (checked by title,
+  artist and length), then skips; it stops after four failures in a row and
+  says why. A stalled stream is caught after 25 seconds
+- Keep the music going: when the queue is nearly over LOOP adds similar
+  songs, ordered by what you play, like and skip (can be turned off)
 - Sleep timer: after a set time or at the end of the song
 - Equalizer using Android's built-in effect: per-band gains, built-in presets
   (Flat, Bass boost, Treble boost, Vocal, Loudness) and your own presets
@@ -26,9 +32,30 @@ terms of the services they connect to.
 
 **Library**
 - Your own audio files, liked songs and playlists; import playlists from links
-- Songs, Albums, Artists, Recently played and Most played, with filter and sort
-- LOOP Wrapped: listening time, top songs, artists and albums, and monthly
-  listening, counted on the phone only
+- One Collection card: Liked songs, On this phone, Downloads, Songs, Albums,
+  Artists, Recently played, Most played and LOOP Wrapped, then playlists as
+  cards with sorting
+- A play counts after 30 seconds (or half of a short song); leaving sooner
+  counts as a skip. The same song from two sources counts as one
+- LOOP Wrapped: listening time, plays, unique songs, top songs, artists and
+  albums with artwork, and a monthly chart that crosses years correctly;
+  counted on the phone only, and no genres because sources do not report
+  them reliably
+
+**Downloads**
+- Download from the song menu or Now Playing, with progress, size and time
+  left; pause, resume (continues where it stopped), cancel and retry
+- Downloads play offline, keep their artwork, and have their own page and
+  Library section. Removing a download keeps the song in your library
+- Works with every installed music source: songs are saved through the
+  plugin that plays them (its own download links if it has them, otherwise
+  its playback audio). If a source's server refuses, the same song is saved
+  from another installed source and plays for the original too. LOOP never
+  bypasses DRM, and refuses stream playlists and web pages instead of saving
+  them as songs
+- Smart downloads (off by default): keeps songs you play often offline
+  within a space limit, Wi-Fi only by default, keeps liked songs, removes
+  songs you stopped playing, and pauses when the phone runs low on space
 - Backup and restore
 
 **Now Playing and lyrics**
@@ -38,8 +65,12 @@ terms of the services they connect to.
 - Timing adjustment per song, and full-screen lyrics
 
 **Search**
-- Choose where to search: this phone, one installed music source, or all
-  sources together. Results are never mixed unless "All sources" is chosen
+- One search field and a small source selector: All sources, This phone, or
+  one music source. Results come once you stop typing, in one list where
+  every song shows a small label for its source, its length, a play button
+  and a menu; the same song from several sources is shown once
+- Result type (songs, albums, artists, playlists) and "Only songs I can
+  download" are in the filter sheet. A source that fails gets a Retry
 - The default source, on/off switches and an install link are under
   Settings → Search sources; the first search asks where to look
 - Typing waits briefly before searching online, late answers are dropped,
@@ -49,7 +80,11 @@ terms of the services they connect to.
 
 **Performance**
 - Settings → Performance: High quality, Balanced or Battery saver. On first
-  run LOOP suggests one from the phone's memory and processors
+  run LOOP suggests one from the phone's memory, processors and screen
+  refresh rate
+- Glass panels on a screen share one blur pass, the moving backdrop runs at
+  30 fps and stops when hidden or in the background, and Balanced and
+  Battery saver keep 90/120 Hz screens at 60 Hz
 - Separate settings for animations (Full, Reduced, Off) and artwork quality
 - Optional diagnostics on that page: start-up time, frame times, slow
   frames, memory and last search time, measured only while the page is open
@@ -59,6 +94,13 @@ terms of the services they connect to.
 - Install from plugin repositories or from a `.bex` file; updates, versions,
   on/off switch, error messages and a log of recent activity per plugin
 - Checksums are verified for plugins published as GitHub release files
+
+**Home and first run**
+- Home: greeting, Recently played, Recommended for you,
+  Because you played, More from your top artist, Your most played, and a few
+  new discoveries from the music source (browse-by-category lists removed)
+- A short first-run setup: welcome, music sources (each installed only after
+  you confirm, or skipped), performance mode, and listening choices
 
 **Other**
 - LAN listening sessions, themes and layout customization
@@ -129,6 +171,13 @@ WebAssembly. See [docs/PLUGINS.md](docs/PLUGINS.md).
   animations. Playback is the same in every mode.
 - **A source in Search says "Unavailable" or "Turned off".** Turn it on under
   Settings → Search sources, or check its error under Settings → Plugins.
+- **A song says "streaming only".** Its plugin's manifest turns downloads
+  off. Use "Find it on another source" or import the file.
+- **A download failed.** Open Settings → Downloads, then Failed, to see why
+  and retry. Downloads need 200 MB free beyond the song itself.
+- **Smart downloads does nothing.** It waits for Wi-Fi (unless turned off),
+  needs songs played three or more times, and only uses sources that allow
+  offline copies. Its history is on its settings page.
 - **A plugin fails.** Open it under Settings → Plugins to see its error and
   recent activity, turn it off, or update it.
 

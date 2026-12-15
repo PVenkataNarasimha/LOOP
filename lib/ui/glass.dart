@@ -4,14 +4,18 @@ import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/downloads.dart';
 import '../core/equalizer.dart';
 import '../core/jam.dart';
 import '../core/library.dart';
 import '../core/models.dart';
 import '../core/player.dart';
 import '../core/plugins.dart';
+import '../core/recommend.dart';
+import '../core/smart.dart';
 import '../core/updater.dart';
 import 'look.dart';
 
@@ -21,6 +25,9 @@ late final Library library;
 late final LoopPlayer player;
 late final Jam jam;
 late final EqualizerSettings equalizer;
+late final DownloadManager downloads;
+late final SmartDownloads smart;
+late final Recommender recommender;
 final updater = Updater();
 final look = Look();
 
@@ -203,12 +210,14 @@ class GlassBox extends StatelessWidget {
         // the most expensive effect on slower phones; profiles scale it down.
         final sigma = (look.glass == Glass.clear ? 8.0 : 24.0) * look.n('blur') * look.blurScale;
         if (sigma < 0.5) return ClipRRect(borderRadius: r, child: body);
+        final filter = ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma);
+        // Inside a [BackdropGroup] (each screen has one) every card shares one
+        // capture and one blur pass, instead of a full blur per card per frame.
         return ClipRRect(
           borderRadius: r,
-          child: BackdropFilter(
-            filter: ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
-            child: body,
-          ),
+          child: BackdropGroup.of(context) == null
+              ? BackdropFilter(filter: filter, child: body)
+              : BackdropFilter.grouped(filter: filter, child: body),
         );
       },
     );
@@ -225,11 +234,72 @@ class ArtBackdrop extends StatefulWidget {
   State<ArtBackdrop> createState() => _ArtBackdropState();
 }
 
-class _ArtBackdropState extends State<ArtBackdrop> with SingleTickerProviderStateMixin {
-  late final _c = AnimationController(vsync: this, duration: const Duration(seconds: 48));
+/// The slow drift of [ArtBackdrop], stepped about 30 times a second.
+///
+/// An animation controller would redraw on every screen refresh: 120 times a
+/// second on most Samsung Galaxy phones, and each redraw also re-blurs every
+/// glass card above the backdrop. A drift that takes most of a minute looks
+/// the same at 30 steps a second, for a quarter of the work. It stops while
+/// the screen is hidden (another page on top, or LOOP in the background).
+class _Drift extends ChangeNotifier {
+  Timer? _timer;
+  double value = 0;
+  Duration period = const Duration(seconds: 48);
+  DateTime _last = DateTime.now();
+
+  bool get running => _timer != null;
+
+  void run(bool on) {
+    if (on == running) return;
+    if (!on) {
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
+    _last = DateTime.now();
+    _timer = Timer.periodic(const Duration(milliseconds: 33), (_) {
+      final now = DateTime.now();
+      value = (value + now.difference(_last).inMicroseconds / period.inMicroseconds) % 1;
+      _last = now;
+      notifyListeners();
+    });
+  }
 
   @override
   void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+}
+
+class _ArtBackdropState extends State<ArtBackdrop> with WidgetsBindingObserver {
+  final _c = _Drift();
+  bool _visible = true, _foreground = true, _wanted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _visible = TickerMode.valuesOf(context).enabled;
+    _apply();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    _apply();
+  }
+
+  void _apply() => _c.run(_wanted && _visible && _foreground);
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _c.dispose();
     super.dispose();
   }
@@ -241,13 +311,9 @@ class _ArtBackdropState extends State<ArtBackdrop> with SingleTickerProviderStat
       builder: (context, _) {
         final scheme = Theme.of(context).colorScheme;
         final move = look.movingBackdrop && !MediaQuery.disableAnimationsOf(context);
-        final period = Duration(milliseconds: (48000 / look.n('motion')).round());
-        if (_c.duration != period) {
-          _c.duration = period;
-          if (_c.isAnimating) _c.repeat();
-        }
-        if (move && !_c.isAnimating) _c.repeat();
-        if (!move && _c.isAnimating) _c.stop();
+        _c.period = Duration(milliseconds: (48000 / look.n('motion')).round());
+        _wanted = move;
+        _apply();
         final art = artProvider(player.current.value?.art);
         if (look.backdrop == Backdrop.plain || MediaQuery.highContrastOf(context)) {
           return ColoredBox(color: scheme.surface, child: const SizedBox.expand());
@@ -432,8 +498,13 @@ class TrackTile extends StatelessWidget {
     this.onAdd,
     this.number,
     this.note,
+    this.showSource = false,
   });
   final Track track;
+
+  /// Adds a line with the song's source, length and whether it can be saved:
+  /// used in search, where results from several sources sit together.
+  final bool showSource;
   final VoidCallback onTap;
   final VoidCallback? onRemove;
 
@@ -464,7 +535,22 @@ class TrackTile extends StatelessWidget {
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(track.artist, maxLines: 1, overflow: TextOverflow.ellipsis),
+            Row(
+              children: [
+                _SavedMark(track),
+                Flexible(
+                  child: Text(
+                    [
+                      if (track.artist.isNotEmpty) track.artist,
+                      if (showSource && (track.album ?? '').isNotEmpty) track.album!,
+                    ].join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            if (showSource) SourceLine(track),
             if (note != null)
               Text(
                 note!,
@@ -493,6 +579,141 @@ class TrackTile extends StatelessWidget {
         onTap: onTap,
         onLongPress: () => trackMenu(context, track, onRemove: onRemove),
       ),
+    );
+  }
+}
+
+/// The name shown for where a song comes from.
+String sourceLabel(Track t) =>
+    t.isLocal ? 'On this phone' : (t.source == 'match' ? 'Imported' : plugins.nameOf(t.source));
+
+/// A small check before a song that is saved for offline listening.
+class _SavedMark extends StatelessWidget {
+  const _SavedMark(this.track);
+  final Track track;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: downloads,
+    builder: (context, _) {
+      if (!downloads.isDownloaded(track)) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.only(right: 4),
+        child: Icon(
+          Icons.download_done_rounded,
+          size: 15,
+          color: Theme.of(context).colorScheme.primary,
+          semanticLabel: 'Downloaded',
+        ),
+      );
+    },
+  );
+}
+
+/// Download state of one song as a button: save it, see progress (tap to
+/// pause), resume, retry, or remove it. For a source that does not offer
+/// downloads it shows a crossed-out icon that says why, rather than a button
+/// that cannot work. Nothing is shown for songs on the phone.
+class DownloadButton extends StatelessWidget {
+  const DownloadButton(this.track, {super.key, this.color});
+  final Track track;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: downloads,
+    builder: (context, _) {
+      final t = track;
+      if (t.isLocal) return const SizedBox.shrink();
+      final d = downloads.itemOf(t);
+      final why = downloads.whyNot(t);
+      final c = color ?? Theme.of(context).colorScheme.primary;
+      IconButton button(IconData icon, String tip, VoidCallback tap, {Color? tint}) => IconButton(
+        tooltip: tip,
+        icon: Icon(icon, color: tint ?? c),
+        onPressed: tap,
+      );
+      switch (d?.state) {
+        case DownloadState.done:
+          return button(Icons.download_done_rounded, 'Downloaded', () async {
+            final yes = await showDialog<bool>(
+              context: context,
+              builder: (x) => AlertDialog(
+                title: const Text('Remove download?'),
+                content: Text('"${t.title}" stays in your library and plays online.'),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(x, false), child: const Text('Keep')),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(x, true),
+                    child: const Text('Remove'),
+                  ),
+                ],
+              ),
+            );
+            if (yes == true) await downloads.remove(d!.id);
+          });
+        case DownloadState.queued || DownloadState.downloading:
+          return IconButton(
+            tooltip: 'Pause download',
+            onPressed: () => downloads.pause(d.id),
+            icon: SizedBox.square(
+              dimension: 22,
+              child: CircularProgressIndicator(value: d!.progress, strokeWidth: 2.5, color: c),
+            ),
+          );
+        case DownloadState.paused:
+          return button(
+            Icons.play_for_work_rounded,
+            'Resume download',
+            () => downloads.retry(d!.id),
+          );
+        case DownloadState.failed:
+          return button(
+            Icons.error_outline_rounded,
+            'Download failed: ${d!.error}. Tap to retry',
+            () {
+              toast(context, 'Retrying: ${d.error ?? ''}');
+              downloads.retry(d.id);
+            },
+            tint: Theme.of(context).colorScheme.error,
+          );
+        case null:
+          if (why != null) {
+            return button(
+              Icons.file_download_off_rounded,
+              'Streaming only',
+              () => startDownload(context, t),
+              tint: Theme.of(context).colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
+            );
+          }
+          return button(Icons.download_rounded, 'Download', () => startDownload(context, t));
+      }
+    },
+  );
+}
+
+/// "YouTube Music · 3:20": where a result comes from, and how long it is.
+class SourceLine extends StatelessWidget {
+  const SourceLine(this.track, {super.key});
+  final Track track;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final ms = track.durationMs;
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: sourceLabel(track),
+            style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w700),
+          ),
+          if (ms != null && ms > 0) TextSpan(text: ' · ${clock(Duration(milliseconds: ms))}'),
+        ],
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
     );
   }
 }
@@ -553,12 +774,191 @@ void trackMenu(BuildContext context, Track t, {VoidCallback? onRemove}) {
             item(Icons.playlist_add_rounded, 'Add to playlist', () => _pickPlaylist(context, t)),
             if (!t.isLocal)
               item(Icons.sensors_rounded, 'Start radio', () => player.playWithRadio(t)),
+            if (!t.isLocal) _downloadItem(sheet, context, t),
             if (onRemove != null) item(Icons.delete_outline_rounded, 'Remove from here', onRemove),
           ],
         );
       },
     ),
   );
+}
+
+/// Download, Remove download, or why the song cannot be saved.
+Widget _downloadItem(BuildContext sheet, BuildContext context, Track t) {
+  final d = downloads.itemOf(t);
+  final why = downloads.whyNot(t);
+  void close() => Navigator.pop(sheet);
+  if (d?.state == DownloadState.done) {
+    return ListTile(
+      leading: const Icon(Icons.download_done_rounded),
+      title: const Text('Remove download'),
+      subtitle: const Text('The song stays in your library'),
+      onTap: () {
+        close();
+        downloads.remove(d!.id);
+        toast(context, 'Download removed');
+      },
+    );
+  }
+  if (d != null && (d.active || d.state == DownloadState.paused)) {
+    return ListTile(
+      leading: const Icon(Icons.downloading_rounded),
+      title: Text(d.state == DownloadState.paused ? 'Download paused' : 'Downloading…'),
+      subtitle: const Text('See Library, Downloads'),
+      onTap: close,
+    );
+  }
+  return ListTile(
+    leading: Icon(why == null ? Icons.download_rounded : Icons.file_download_off_rounded),
+    title: Text(d?.state == DownloadState.failed ? 'Retry download' : 'Download'),
+    subtitle: Text(
+      why == null ? 'Save to play without internet' : 'Streaming only. See other options',
+      maxLines: 2,
+    ),
+    onTap: () {
+      close();
+      startDownload(context, t);
+    },
+  );
+}
+
+/// Saves [t] when its source allows it. Otherwise says the source is
+/// streaming only and offers what is allowed instead: the same song from
+/// another source that permits downloads (after asking), or importing a file.
+Future<void> startDownload(BuildContext context, Track t) async {
+  if (downloads.whyNot(t) == null) {
+    final no = downloads.download(t);
+    toast(context, no ?? 'Downloading ${t.title}');
+    return;
+  }
+  await glassSheet<void>(context, _StreamOnly(t, context));
+}
+
+class _StreamOnly extends StatefulWidget {
+  const _StreamOnly(this.track, this.outer);
+  final Track track;
+
+  /// The page under the sheet, for messages after it closes.
+  final BuildContext outer;
+  @override
+  State<_StreamOnly> createState() => _StreamOnlyState();
+}
+
+class _StreamOnlyState extends State<_StreamOnly> {
+  bool _looking = false;
+  String? _note;
+
+  Future<void> _findElsewhere() async {
+    final t = widget.track;
+    setState(() {
+      _looking = true;
+      _note = null;
+    });
+    Track? alt;
+    try {
+      alt = await downloads.downloadableAlternative(t);
+    } catch (_) {
+      alt = null;
+    }
+    if (!mounted) return;
+    setState(() => _looking = false);
+    if (alt == null) {
+      setState(() => _note = 'No source that allows downloads has this song.');
+      return;
+    }
+    final found = alt;
+    String length(Track x) =>
+        x.durationMs == null ? '' : ' · ${clock(Duration(milliseconds: x.durationMs!))}';
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (x) => AlertDialog(
+        title: Text('Download from ${plugins.nameOf(found.source)}?'),
+        content: Text(
+          'The same song was found on ${plugins.nameOf(found.source)}, which allows '
+          'downloads:\n\n${found.title}\n${found.artist}${length(found)}\n\n'
+          'You searched ${plugins.nameOf(t.source)}:\n${t.title}\n${t.artist}${length(t)}',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(x, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(x, true), child: const Text('Download')),
+        ],
+      ),
+    );
+    if (yes != true || !mounted) return;
+    final no = downloads.download(t, from: found);
+    Navigator.pop(context);
+    if (widget.outer.mounted) {
+      toast(widget.outer, no ?? 'Downloading from ${plugins.nameOf(found.source)}');
+    }
+  }
+
+  Future<void> _import() async {
+    final r = await FilePicker.pickFiles(type: FileType.audio);
+    var added = 0;
+    for (final f in r) {
+      if (f.path == null) continue;
+      await library.addFile(f.path!, f.name);
+      added++;
+    }
+    if (!mounted) return;
+    Navigator.pop(context);
+    if (added > 0 && widget.outer.mounted) {
+      toast(
+        widget.outer,
+        added == 1 ? 'Added to On this phone' : 'Added $added songs to On this phone',
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final t = widget.track;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.file_download_off_rounded, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Text(
+                  'Streaming only',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(downloads.whyNot(t) ?? '', style: TextStyle(color: scheme.onSurfaceVariant)),
+          const SizedBox(height: 16),
+          if (downloads.anySource)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: _looking
+                  ? const SizedBox.square(
+                      dimension: 24,
+                      child: CircularProgressIndicator(strokeWidth: 2.5),
+                    )
+                  : const Icon(Icons.travel_explore_rounded),
+              title: const Text('Find it on another source'),
+              subtitle: Text(_note ?? 'Only sources that allow downloads, and only the same song'),
+              onTap: _looking ? null : _findElsewhere,
+            ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.audio_file_rounded),
+            title: const Text('Import a music file'),
+            subtitle: const Text('Songs you own play offline from On this phone'),
+            onTap: _import,
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 void _pickPlaylist(BuildContext context, Track t) {

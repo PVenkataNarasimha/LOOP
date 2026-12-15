@@ -302,6 +302,30 @@ impl Plugin for ContentResolverPluginAdapter {
                         .map_err(|e| PluginError::WasmExecutionError(e))?;
                     Ok(PluginResponse::MoreTracks(to_paged_audio_tracks(result)))
                 }
+                ContentResolverCommand::GetDownloads { id } => {
+                    let func =
+                        exports_data_source::get_get_downloads(&state.instance, &mut state.store)
+                            .map_err(|e| PluginError::WasmExecutionError(e.to_string()))?;
+                    match func {
+                        None => Ok(PluginResponse::Downloads(None)),
+                        Some(func) => {
+                            let result = func
+                                .call(&mut state.store, id)
+                                .map_err(|e| PluginError::WasmExecutionError(e.to_string()))?
+                                .map_err(|e| PluginError::WasmExecutionError(e))?;
+                            Ok(PluginResponse::Downloads(Some(
+                                result.into_iter().map(to_audio_stream_source).collect(),
+                            )))
+                        }
+                    }
+                }
+                ContentResolverCommand::GetCapabilities => {
+                    let downloads =
+                        exports_data_source::get_get_downloads(&state.instance, &mut state.store)
+                            .map_err(|e| PluginError::WasmExecutionError(e.to_string()))?
+                            .is_some();
+                    Ok(PluginResponse::Capabilities { downloads })
+                }
                 ContentResolverCommand::GetSegmentsForTrack { id: _ } => {
                     // Segments are not part of the content resolver WIT interface.
                     // Return empty list; segment data is expected from dedicated sources.
@@ -614,6 +638,8 @@ fn stamp_response(plugin_id: &str, response: PluginResponse) -> PluginResponse {
         }),
         // Streams carry playback URLs, not routable entity IDs — pass through.
         PluginResponse::Streams(streams) => PluginResponse::Streams(streams),
+        PluginResponse::Downloads(d) => PluginResponse::Downloads(d),
+        PluginResponse::Capabilities { downloads } => PluginResponse::Capabilities { downloads },
         PluginResponse::MoreTracks(p) => PluginResponse::MoreTracks(stamp_paged_tracks(plugin_id, p)),
         PluginResponse::MoreAlbums(p) => PluginResponse::MoreAlbums(stamp_paged_albums(plugin_id, p)),
         PluginResponse::HomeSections(sections) => PluginResponse::HomeSections(

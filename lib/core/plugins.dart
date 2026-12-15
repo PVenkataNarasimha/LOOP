@@ -23,7 +23,8 @@ typedef _FreeC = Void Function(Pointer<Utf8>);
 typedef _FreeDart = void Function(Pointer<Utf8>);
 
 String _nativeSync(String input) {
-  final lib = DynamicLibrary.open('libloop_native.so');
+  // LOOP_NATIVE lets desktop tests load the host built for the computer.
+  final lib = DynamicLibrary.open(Platform.environment['LOOP_NATIVE'] ?? 'libloop_native.so');
   final call = lib.lookupFunction<_CallC, _CallC>('loop_call');
   final free = lib.lookupFunction<_FreeC, _FreeDart>('loop_free');
   final arg = input.toNativeUtf8();
@@ -93,9 +94,10 @@ class PluginManager extends ChangeNotifier {
 
   /// Reads settings and the list of installed plugins: quick, so LOOP can show
   /// its screen; [loadAll] then loads the plugins themselves in the background.
-  Future<void> prepare() async {
+  /// Reads installed plugins. [home] replaces the app's own folder in tests.
+  Future<void> prepare({Directory? home}) async {
     _prefs = await SharedPreferences.getInstance();
-    _dir = Directory('${(await getApplicationSupportDirectory()).path}/plugins');
+    _dir = Directory('${(home ?? await getApplicationSupportDirectory()).path}/plugins');
     await _dir.create(recursive: true);
     await _readRepos();
     disabled.addAll(_prefs.getStringList('plugins.disabled') ?? const []);
@@ -103,8 +105,95 @@ class PluginManager extends ChangeNotifier {
     for (final m in found) {
       final info = _fromManifest(m as Map);
       installed[info.id] = info;
+      await _readCaps(info.id);
     }
     _findUpdates();
+  }
+
+  /// What each installed plugin allows, read from its manifest.
+  final Map<String, SourceCaps> caps = {};
+
+  /// The host keeps the manifest as the plugin shipped it, so optional fields
+  /// the host does not know about are read here.
+  Future<void> _readCaps(String id) async {
+    try {
+      final j = jsonDecode(await File('${_dir.path}/$id/manifest.json').readAsString());
+      caps[id] = SourceCaps.fromManifest(j).withLinks(caps[id]?.downloadLinks ?? false);
+    } catch (_) {
+      caps[id] = const SourceCaps();
+    }
+  }
+
+  /// Whether the plugin exports the optional `get-downloads` function.
+  /// Plugins made before it existed do not, and keep working for streaming.
+  Future<void> _readExports(String id) async {
+    try {
+      final r = await _native({
+        'op': 'call',
+        'id': id,
+        'request': {'ContentResolver': 'GetCapabilities'},
+      });
+      final links = r is Map && r['data'] is Map && (r['data'] as Map)['downloads'] == true;
+      caps[id] = (caps[id] ?? const SourceCaps()).withLinks(links);
+    } catch (_) {
+      // An older host or plugin: no download links.
+    }
+  }
+
+  /// What songs from [source] may be saved for offline listening.
+  SourceCaps capsOf(String source) => caps[source] ?? const SourceCaps();
+
+  /// A link for saving [t] to the phone, using the same plugin that plays it:
+  ///
+  /// 1. the plugin's own download links (`get-downloads`), when it has them;
+  /// 2. otherwise the audio the plugin gives for playback, preferring one
+  ///    whole file over a segmented (HLS/DASH) stream.
+  ///
+  /// Only a plugin whose manifest says `"download": false` stays streaming
+  /// only; this throws [StreamOnlyException] for it.
+  Future<StreamLink> downloadLink(Track t) async {
+    if (loaded[t.source] != 'content-resolver') {
+      throw PluginException('The music source of "${t.title}" is not available');
+    }
+    final c = capsOf(t.source);
+    if (!c.canDownload) throw StreamOnlyException(nameOf(t.source));
+    if (c.downloadLinks) {
+      try {
+        final d = await _resolver(t.source, {
+          'GetDownloads': {'id': t.id},
+        });
+        final list = d is List ? d.cast<Map>() : const <Map>[];
+        if (list.isNotEmpty) return _link(t.source, wholeFiles(list));
+      } catch (_) {
+        // Use the playback audio below.
+      }
+    }
+    final d = (await _resolver(t.source, {
+      'GetStreams': {'id': t.id},
+    }) as List).cast<Map>();
+    return _link(t.source, wholeFiles(d));
+  }
+
+  /// The streams that are one whole file, when there are any: a segmented
+  /// playlist plays fine but cannot be saved as one song.
+  @visibleForTesting
+  static List<Map> wholeFiles(List<Map> d) {
+    final files = [
+      for (final s in d)
+        if (!_segmented('${s['url'] ?? ''}', '${s['format'] ?? ''}')) s,
+    ];
+    return files.isEmpty ? d : files;
+  }
+
+  static bool _segmented(String url, String format) {
+    final f = format.toLowerCase();
+    final path = (Uri.tryParse(url)?.path ?? url).toLowerCase();
+    return f.contains('hls') ||
+        f.contains('dash') ||
+        f.contains('m3u') ||
+        path.endsWith('.m3u8') ||
+        path.endsWith('.m3u') ||
+        path.endsWith('.mpd');
   }
 
   Future<void> loadAll() {
@@ -123,6 +212,23 @@ class PluginManager extends ChangeNotifier {
   Future<void> init() async {
     await prepare();
     await loadAll();
+    unawaited(_checkForUpdates());
+  }
+
+  /// Looks for plugin updates in the background at most once a day, so
+  /// fixes (such as a source that changed how it streams) reach the
+  /// listener as "Update" on the Plugins page. Nothing is installed here.
+  Future<void> _checkForUpdates() async {
+    if (repos.isEmpty) return;
+    final last = DateTime.fromMillisecondsSinceEpoch(_prefs.getInt('plugins.checked') ?? 0);
+    if (DateTime.now().difference(last) < const Duration(days: 1)) return;
+    try {
+      if (await refreshRepos() < repos.length) {
+        await _prefs.setInt('plugins.checked', DateTime.now().millisecondsSinceEpoch);
+      }
+    } catch (_) {
+      // Offline: try again next launch.
+    }
   }
 
   // ---- Search sources ---------------------------------------------------------
@@ -166,6 +272,7 @@ class PluginManager extends ChangeNotifier {
       loaded[id] = m['type'] as String;
       errors.remove(id);
       _log(id, 'Loaded', took: clock.elapsed);
+      if (loaded[id] == 'content-resolver') await _readExports(id);
     } catch (e) {
       loaded.remove(id);
       errors[id] = '$e';
@@ -316,6 +423,7 @@ class PluginManager extends ChangeNotifier {
     }
     repos = fresh;
     await _saveRepos();
+    _findUpdates(); // Newer versions in the fresh catalogue.
     for (final p in catalogue) {
       final have = _prefs.getString('digest.${p.id}');
       if (!installed.containsKey(p.id) || have == null) continue;
@@ -394,6 +502,7 @@ class PluginManager extends ChangeNotifier {
       await _native({'op': 'install', 'file': path, 'dir': _dir.path}) as Map,
     );
     installed[info.id] = info;
+    await _readCaps(info.id);
     await _prefs.setString('digest.${info.id}', digest);
     updates.remove(info.id);
     _log(info.id, 'Installed version ${info.version}');
@@ -438,6 +547,7 @@ class PluginManager extends ChangeNotifier {
     errors.remove(id);
     updates.remove(id);
     logs.remove(id);
+    caps.remove(id);
     if (disabled.remove(id)) await _prefs.setStringList('plugins.disabled', disabled.toList());
     await _prefs.remove('digest.$id');
     notifyListeners();
@@ -471,46 +581,73 @@ class PluginManager extends ChangeNotifier {
     final data = await _resolver(id, 'GetHomeSections') as List;
     return [
       for (final s in data.cast<Map>())
-        if (Entry.list(s['items']) case final items when items.isNotEmpty)
+        if (Entry.list(s['items']) case final items
+            when items.isNotEmpty && !isBrowseSection('${s['title']}'))
           Section('${s['title']}', items),
     ];
   }
 
-  /// Searches one source, or every music source when [source] is null.
-  /// Results are kept for five minutes, so going back and forth is instant.
+  /// Searches one source, or every music source when [source] is null, and
+  /// returns the results together. Throws when nothing was found and a
+  /// source failed. See [searchOne] for one source with its own status.
   Future<List<Entry>> search(String query, String filter, {String? source}) async {
-    final key = '${source ?? '*'}|$filter|${query.toLowerCase()}';
-    final hit = _searchCache[key];
-    if (hit != null && DateTime.now().difference(hit.$1) < const Duration(minutes: 5)) {
-      return hit.$2;
-    }
+    final ids = source != null ? [source] : ofType('content-resolver');
     final clock = Stopwatch()..start();
-    final all = await _search(query, filter, source);
+    final results = await Future.wait([for (final id in ids) searchOne(id, query, filter)]);
     lastSearch = clock.elapsed;
-    if (_searchCache.length > 40) _searchCache.remove(_searchCache.keys.first);
-    _searchCache[key] = (DateTime.now(), all);
+    final all = [for (final r in results) ...r.items];
+    if (all.isEmpty) {
+      final failure = results.map((r) => r.error).nonNulls.firstOrNull;
+      if (failure != null) throw failure;
+    }
     return all;
   }
 
-  Future<List<Entry>> _search(String query, String filter, String? source) async {
-    final ids = source != null ? [source] : ofType('content-resolver');
-    Object? failure;
-    final results = await Future.wait(
-      ids.map((id) async {
-        try {
-          final d = await _resolver(id, {
-            'Search': {'query': query, 'filter': filter, 'page_token': null},
-          }) as Map;
-          return Entry.list(d['items']);
-        } catch (e) {
-          failure = e;
-          return <Entry>[];
-        }
-      }),
-    );
-    final all = results.expand((r) => r).toList();
-    if (all.isEmpty && failure != null) throw failure!;
-    return all;
+  /// Searches one music source. Never throws: a failure, a source that is not
+  /// running, or one slower than [timeout] comes back as [SourceResult.error],
+  /// so one slow source never holds back the others. Results are kept for
+  /// five minutes, so going back and forth is instant.
+  Future<SourceResult> searchOne(
+    String id,
+    String query,
+    String filter, {
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    final key = '$id|$filter|${query.trim().toLowerCase()}';
+    final hit = _searchCache[key];
+    if (hit != null && DateTime.now().difference(hit.$1) < const Duration(minutes: 5)) {
+      return SourceResult(id, hit.$2);
+    }
+    if (loaded[id] != 'content-resolver') {
+      return SourceResult(
+        id,
+        const [],
+        PluginException(
+          disabled.contains(id)
+              ? '${nameOf(id)} is turned off'
+              : errors[id] != null
+              ? '${nameOf(id)} is not working: ${errors[id]}'
+              : '${nameOf(id)} is not available',
+        ),
+      );
+    }
+    try {
+      final d = await _resolver(id, {
+        'Search': {'query': query, 'filter': filter, 'page_token': null},
+      }).timeout(timeout) as Map;
+      final seen = <String>{};
+      final items = [
+        for (final e in Entry.list(d['items']))
+          if (seen.add(e.id)) e,
+      ];
+      if (_searchCache.length > 60) _searchCache.remove(_searchCache.keys.first);
+      _searchCache[key] = (DateTime.now(), items);
+      return SourceResult(id, items);
+    } on TimeoutException {
+      return SourceResult(id, const [], PluginException('${nameOf(id)} took too long to answer'));
+    } catch (e) {
+      return SourceResult(id, const [], e);
+    }
   }
 
   /// Suggestions with pictures first, then plain text.
@@ -647,29 +784,75 @@ class PluginManager extends ChangeNotifier {
     return found;
   }
 
-  Future<({String url, Map<String, String> headers})> stream(Track t) async {
-    if (loaded[t.source] == 'content-resolver') {
-      try {
-        return await _streams(t.source, t.id);
-      } catch (_) {
-        if (ofType('content-resolver').length < 2) rethrow;
-      }
+  /// A playable link for [t] from its own source. Songs from imported
+  /// playlists and charts ("match::") are first found in a music source.
+  /// When the song's source cannot answer this throws; the player then looks
+  /// for the same song elsewhere with [alternative].
+  Future<StreamLink> stream(Track t) async {
+    if (loaded[t.source] == 'content-resolver') return _streams(t.source, t.id);
+    if (t.source == 'match') {
+      final match = await _match(t);
+      return _streams(match.source, match.id);
     }
-    final match = await _match(t);
-    return _streams(match.source, match.id);
+    throw PluginException(
+      installed.containsKey(t.source)
+          ? '${nameOf(t.source)} is turned off or not working'
+          : 'The music source of "${t.title}" is not installed',
+    );
   }
 
-  Future<({String url, Map<String, String> headers})> _streams(String plugin, String id) async {
+  /// Stream quality the listener prefers: [StreamQuality.best] by default.
+  StreamQuality get quality =>
+      StreamQuality.values.asNameMap()[_prefs.getString('audio.quality')] ?? StreamQuality.best;
+  Future<void> setQuality(StreamQuality q) async {
+    await _prefs.setString('audio.quality', q.name);
+    notifyListeners();
+  }
+
+  Future<StreamLink> _streams(String plugin, String id) async {
     final d = (await _resolver(plugin, {
       'GetStreams': {'id': id},
     }) as List).cast<Map>();
-    if (d.isEmpty) throw PluginException('No audio found for this song');
-    const rank = {'Low': 0, 'Medium': 1, 'High': 2, 'Lossless': 3};
-    d.sort((a, b) => (rank[b['quality']] ?? 0).compareTo(rank[a['quality']] ?? 0));
-    return (
-      url: d.first['url'] as String,
-      headers: {for (final h in (d.first['headers'] as List? ?? [])) '${h[0]}': '${h[1]}'},
+    return _link(plugin, d);
+  }
+
+  StreamLink _link(String plugin, List<Map> d) {
+    final usable = d.where((s) => isHttpUrl(s['url'])).toList();
+    if (usable.isEmpty) {
+      throw PluginException(
+        d.isEmpty ? 'No audio found for this song' : 'The audio link is invalid',
+      );
+    }
+    final s = pickStream(usable, quality);
+    final expires = s['expires_at'];
+    return StreamLink(
+      plugin,
+      s['url'] as String,
+      {for (final h in (s['headers'] as List? ?? [])) '${h[0]}': '${h[1]}'},
+      '${s['format'] ?? ''}',
+      expires is int ? DateTime.fromMillisecondsSinceEpoch(expires * 1000) : null,
     );
+  }
+
+  /// The same song from another enabled music source, checked with
+  /// [sameSong] so a different song is never played in its place. Null when
+  /// no source has a verified match. Sources in [exclude] are skipped.
+  Future<Track?> alternative(
+    Track t, {
+    Set<String> exclude = const {},
+    bool Function(String source)? only,
+  }) async {
+    final query = '${searchTitle(t)} ${mainArtist(t) ?? ''}'.trim();
+    for (final id in ofType('content-resolver')) {
+      if (exclude.contains(id) || (only != null && !only(id))) continue;
+      final r = await searchOne(id, query, 'Track', timeout: const Duration(seconds: 15));
+      final found = [
+        for (final e in r.items)
+          if (e.track case final c? when c.id != t.id && sameSong(t, c)) c,
+      ]..sort((a, b) => matchScore(t, b).compareTo(matchScore(t, a)));
+      if (found.isNotEmpty) return found.first;
+    }
+    return null;
   }
 
   /// Finds the closest playable song for charts and imported playlists.
@@ -756,6 +939,119 @@ class PluginManager extends ChangeNotifier {
     }
     throw PluginException('No installed importer supports this link');
   }
+}
+
+/// A link to a song's audio, as a music source gave it.
+class StreamLink {
+  const StreamLink(this.source, this.url, this.headers, [this.format = '', this.expires]);
+
+  /// The plugin that gave the link.
+  final String source;
+  final String url;
+  final Map<String, String> headers;
+
+  /// The container or codec the source reported, such as "mp4" or "webm".
+  final String format;
+
+  /// When the source said the link stops working, if it did.
+  final DateTime? expires;
+}
+
+enum StreamQuality {
+  best('Best available', 'Highest quality the source offers'),
+  normal('Normal', 'Medium quality when offered; uses less data'),
+  saver('Data saver', 'Lowest quality the source offers');
+
+  const StreamQuality(this.label, this.detail);
+  final String label, detail;
+}
+
+bool isHttpUrl(Object? url) {
+  final u = url is String ? Uri.tryParse(url) : null;
+  return u != null && (u.scheme == 'https' || u.scheme == 'http') && u.host.isNotEmpty;
+}
+
+/// The stream closest to [q] from a source's list (at least one entry).
+Map pickStream(List<Map> streams, StreamQuality q) {
+  const rank = {'Low': 0, 'Medium': 1, 'High': 2, 'Lossless': 3};
+  final sorted = List.of(streams)
+    ..sort((a, b) => (rank[b['quality']] ?? 0).compareTo(rank[a['quality']] ?? 0));
+  return switch (q) {
+    StreamQuality.best => sorted.first,
+    StreamQuality.saver => sorted.last,
+    StreamQuality.normal =>
+      sorted.where((s) => (rank[s['quality']] ?? 0) <= 1).firstOrNull ?? sorted.last,
+  };
+}
+
+/// What one music source returned for a search.
+class SourceResult {
+  const SourceResult(this.source, this.items, [this.error]);
+  final String source;
+  final List<Entry> items;
+
+  /// Why it failed; null when it answered (even with nothing).
+  final Object? error;
+}
+
+/// True for a home section that only lists categories to browse (moods,
+/// genres), which LOOP's Home leaves out in favour of personal sections.
+bool isBrowseSection(String title) =>
+    RegExp(r'brows|categor|moods?\b|genres?\b', caseSensitive: false).hasMatch(title);
+
+/// How songs from a music source are saved for offline listening.
+///
+/// Every music source can download by default: LOOP saves the same audio
+/// the plugin gives for playback, or uses the plugin's own links when it
+/// exports the optional `get-downloads` function ([downloadLinks]). A plugin
+/// author can keep a source streaming only in its manifest:
+///
+/// ```json
+/// "capabilities": { "download": false }
+/// ```
+class SourceCaps {
+  const SourceCaps({this.download = true, this.offlineCache = true, this.downloadLinks = false});
+
+  /// Songs may be saved from the playback audio.
+  final bool download;
+
+  /// The manifest allows keeping frequently played songs (Smart downloads).
+  final bool offlineCache;
+
+  /// The plugin exports `get-downloads`.
+  final bool downloadLinks;
+
+  /// Songs may be saved permanently by the listener.
+  bool get canDownload => download || downloadLinks;
+
+  /// Songs may be kept automatically by Smart downloads.
+  bool get canCache => canDownload || offlineCache;
+
+  /// How a song is saved, for the plugin page; null for streaming only.
+  String? get method => downloadLinks
+      ? 'Download links from the plugin'
+      : download
+      ? 'Saves songs from the plugin\'s stream'
+      : offlineCache
+      ? 'Offline copies only'
+      : null;
+
+  SourceCaps withLinks(bool links) =>
+      SourceCaps(download: download, offlineCache: offlineCache, downloadLinks: links);
+
+  factory SourceCaps.fromManifest(Object? manifest) {
+    final c = manifest is Map ? manifest['capabilities'] : null;
+    if (c is! Map) return const SourceCaps();
+    final download = c['download'] != false;
+    final cache = c['offline_cache'];
+    return SourceCaps(download: download, offlineCache: cache is bool ? cache : download);
+  }
+}
+
+/// A song's source plays it but does not allow saving it.
+class StreamOnlyException extends PluginException {
+  StreamOnlyException(String source)
+    : super('$source supports streaming only. Try another source or import a music file.');
 }
 
 /// One entry in a plugin's log.

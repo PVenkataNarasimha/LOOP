@@ -8,9 +8,12 @@ import android.content.pm.PackageManager
 import android.media.audiofx.Visualizer
 import android.os.Handler
 import android.os.Looper
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.StatFs
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -53,6 +56,18 @@ class MainActivity : AudioServiceActivity() {
                         result.success(null)
                     }
                     "device" -> result.success(device(app))
+                    "storage" -> result.success(
+                        mapOf("free" to StatFs(app.filesDir.absolutePath).availableBytes),
+                    )
+                    "network" -> result.success(network(app))
+                    "frameRate" -> {
+                        try {
+                            frameRate(((call.arguments as? Number)?.toFloat()) ?: 0f)
+                        } catch (e: Exception) {
+                            // Some screens offer one rate only; keep it.
+                        }
+                        result.success(null)
+                    }
                     "appSettings" -> {
                         app.startActivity(
                             Intent(
@@ -116,14 +131,67 @@ class MainActivity : AudioServiceActivity() {
         const val MIC = 4107
     }
 
-    /** Memory and processors, used to suggest a performance mode. */
+    /**
+     * Memory, processors, screen refresh rate and system details, used to
+     * suggest a performance mode. A 120 Hz screen asks for twice the frames
+     * of a 60 Hz one, so the same effects cost more on it.
+     */
     private fun device(app: Context): Map<String, Any> {
         val am = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val info = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        @Suppress("DEPRECATION")
+        val rate = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display?.refreshRate
+            } else {
+                windowManager.defaultDisplay.refreshRate
+            } ?: 60f
+        } catch (e: Exception) {
+            60f
+        }
         return mapOf(
             "lowRam" to am.isLowRamDevice,
             "totalMb" to (info.totalMem shr 20).toInt(),
             "cores" to Runtime.getRuntime().availableProcessors(),
+            "memoryClass" to am.memoryClass,
+            "refreshRate" to rate.toDouble(),
+            "sdk" to Build.VERSION.SDK_INT,
+            "maker" to Build.MANUFACTURER,
+            "model" to Build.MODEL,
+        )
+    }
+
+    /**
+     * Asks for [hz] frames a second (the closest mode at the same resolution),
+     * or 0 for the system's choice. Lower modes use it on 90 and 120 Hz screens.
+     */
+    @Suppress("DEPRECATION")
+    private fun frameRate(hz: Float) {
+        val attrs = window.attributes
+        val screen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && screen != null) {
+            val now = screen.mode
+            attrs.preferredDisplayModeId = if (hz <= 0f) {
+                0
+            } else {
+                screen.supportedModes
+                    .filter { it.physicalWidth == now.physicalWidth && it.physicalHeight == now.physicalHeight }
+                    .minByOrNull { kotlin.math.abs(it.refreshRate - hz) }
+                    ?.modeId ?: 0
+            }
+        }
+        attrs.preferredRefreshRate = if (hz <= 0f) 0f else hz
+        window.attributes = attrs
+    }
+
+    /** Whether the phone is online, and on Wi-Fi or another unmetered network. */
+    private fun network(app: Context): Map<String, Any> {
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        val online = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        return mapOf(
+            "online" to online,
+            "unmetered" to (online && !cm.isActiveNetworkMetered),
         )
     }
 

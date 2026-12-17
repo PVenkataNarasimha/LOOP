@@ -7,14 +7,20 @@ import 'package:path_provider/path_provider.dart';
 
 import 'backup.dart';
 import 'models.dart';
+import 'pc_link.dart';
 
 /// Liked songs, playlists, history and files, saved as one JSON document.
-class Library extends ChangeNotifier {
+class Library extends ChangeNotifier implements PcLibrary {
   late final File _file;
   late final Directory musicDir;
-  List<Track> liked = [], recent = [], local = [], searched = [];
+  @override
+  List<Track> liked = [];
+  @override
+  List<Track> recent = [];
+  List<Track> local = [], searched = [];
   List<String> queries = [];
   final _coverTried = <String>{};
+  @override
   List<Playlist> playlists = [];
 
   /// How often each song was started, by track id. Kept on this phone only.
@@ -104,8 +110,10 @@ class Library extends ChangeNotifier {
     await tmp.rename(_file.path);
   }
 
+  @override
   bool isLiked(Track t) => liked.any((x) => x.id == t.id);
 
+  @override
   void toggleLike(Track t) {
     if (isLiked(t)) {
       liked.removeWhere((x) => x.id == t.id);
@@ -167,12 +175,38 @@ class Library extends ChangeNotifier {
   }
 
   /// Songs played at least twice, most played first.
+  @override
   List<Track> get mostPlayed {
     if (_mostAt != _version) {
       _most = topPlayed(plays.values);
       _mostAt = _version;
     }
     return _most;
+  }
+
+  int _statsAt = -1;
+  PcStats? _stats;
+
+  /// The Wrapped summary the PC shows; worked out once per change.
+  @override
+  PcStats? get stats {
+    if (_statsAt != _version) {
+      _statsAt = _version;
+      final w = Wrapped(plays.values, months);
+      _stats = w.totalPlays == 0 && w.totalMs == 0
+          ? null
+          : PcStats(
+              totalMs: w.totalMs,
+              plays: w.totalPlays,
+              songs: w.uniqueSongs,
+              artists: w.artistCount,
+              months: w.lastMonths(DateTime.now()),
+              topSongs: [for (final c in w.topSongs) (c.track, c.count)],
+              topArtists: [for (final g in w.topArtists) (g.name, g.plays, g.art)],
+              topAlbums: [for (final g in w.topAlbums) (g.name, g.plays, g.art)],
+            );
+    }
+    return _stats;
   }
 
   int _groupsAt = -1, _albums = 0, _artists = 0;

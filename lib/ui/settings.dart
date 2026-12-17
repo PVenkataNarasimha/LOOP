@@ -9,6 +9,7 @@ import 'downloads_page.dart';
 import 'performance_page.dart';
 import 'equalizer_page.dart';
 import 'glass.dart';
+import 'computer_page.dart';
 import 'jam_page.dart';
 import 'plugins_page.dart';
 import 'screens.dart';
@@ -100,7 +101,7 @@ class SettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([plugins, look, updater, jam, player.sleepAt, smart]),
+    listenable: Listenable.merge([plugins, look, updater, jam, pcLink, player.sleepAt, smart]),
     builder: (context, _) {
       final scheme = Theme.of(context).colorScheme;
       Widget row(IconData icon, String title, String subtitle, VoidCallback onTap) => ListTile(
@@ -156,6 +157,16 @@ class SettingsScreen extends StatelessWidget {
                     'Recommendations',
                     recommender.autoQueue ? 'Keeps the queue going' : 'Queue stops at the end',
                     () => pushPage(context, const RecommendationsPage()),
+                  ),
+                  row(
+                    Icons.computer_rounded,
+                    'Computer',
+                    pcLink.connected != null
+                        ? 'Connected to ${pcLink.connected!.name}'
+                        : pcLink.pcs.isEmpty
+                        ? 'Control and play from LOOP for Windows'
+                        : 'Not connected',
+                    () => openComputer(context),
                   ),
                   row(
                     Icons.groups_rounded,

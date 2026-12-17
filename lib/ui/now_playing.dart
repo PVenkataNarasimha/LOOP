@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:material_ui/material_ui.dart';
 
 import '../core/jam.dart';
@@ -109,6 +110,33 @@ class PillPlayer extends StatelessWidget {
               ),
             ),
           ),
+        );
+      },
+    );
+  }
+}
+
+/// Plays this song on the connected PC (shown only while a PC is
+/// connected). The PC starts first; this phone stops once it plays there.
+class _PlayOnPc extends StatelessWidget {
+  const _PlayOnPc();
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: pcLink,
+      builder: (context, _) {
+        final pc = pcLink.connected;
+        if (pc == null || pcLink.pcNow != null) return const SizedBox.shrink();
+        return IconButton(
+          tooltip: 'Play on ${pc.name}',
+          icon: Icon(Icons.laptop_rounded, color: Theme.of(context).colorScheme.onSurfaceVariant),
+          onPressed: () {
+            pcLink.sendToPc();
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(SnackBar(content: Text('Starting on ${pc.name}…')));
+          },
         );
       },
     );
@@ -340,6 +368,7 @@ class _NowPlayingState extends State<NowPlaying> {
                       ],
                     ),
                   ),
+                  const _PlayOnPc(),
                   DownloadButton(t, color: scheme.onSurfaceVariant),
                   ListenableBuilder(
                     listenable: library,
@@ -785,7 +814,7 @@ class LyricsView extends StatefulWidget {
   State<LyricsView> createState() => _LyricsViewState();
 }
 
-class _LyricsViewState extends State<LyricsView> {
+class _LyricsViewState extends State<LyricsView> with SingleTickerProviderStateMixin {
   late Future<SongLyrics?> _future = plugins.lyrics(widget.track);
   final _scroll = ScrollController();
   List<GlobalKey> _keys = [];
@@ -798,14 +827,41 @@ class _LyricsViewState extends State<LyricsView> {
   final _now = ValueNotifier<int>(0);
   DateTime _touched = DateTime(0);
 
+  /// Between position updates the sung word keeps filling smoothly: the
+  /// last known position plus the time since. Runs only while a line with
+  /// word timing is sung, the song plays and animations are on.
+  late final Ticker _ticker = createTicker(_frame);
+  final _since = Stopwatch();
+  int _base = 0;
+
   @override
   void initState() {
     super.initState();
     _sub = player.positions.listen(_tick);
   }
 
+  void _frame(Duration _) {
+    // Paused: nothing moves until the next position update starts it again.
+    if (!player.isPlaying) return _ticker.stop();
+    _now.value = _base + _since.elapsedMilliseconds;
+  }
+
+  /// Starts or stops the ticker for the line being sung now.
+  void _smooth() {
+    final song = _song;
+    final words = song != null && _active >= 0 && song.lines[_active].words.isNotEmpty;
+    final want =
+        words &&
+        player.isPlaying &&
+        look.motion != Motion.off &&
+        !MediaQuery.disableAnimationsOf(context);
+    if (want && !_ticker.isActive) _ticker.start();
+    if (!want && _ticker.isActive) _ticker.stop();
+  }
+
   @override
   void dispose() {
+    _ticker.dispose();
     _sub?.cancel();
     _scroll.dispose();
     _now.dispose();
@@ -818,9 +874,14 @@ class _LyricsViewState extends State<LyricsView> {
     _ms = p.inMilliseconds + _offset;
     final i = activeLine(song.lines, _ms + 150);
     final changed = i != _active;
+    _base = _ms;
+    _since
+      ..reset()
+      ..start();
     _now.value = _ms;
     if (changed) setState(() => _active = i);
     if (changed) _follow();
+    _smooth();
   }
 
   void _follow() {
@@ -969,6 +1030,35 @@ class _LyricsViewState extends State<LyricsView> {
     ),
   );
 
+  /// One word of the line being sung: it fills from the dim colour to the
+  /// accent over the time it is sung (from its own stamp to the next one),
+  /// with a soft glow while it is being sung. Only real word stamps are used.
+  TextSpan _word(LyricLine l, int k, int ms, TextStyle style, Color dim, Color accent) {
+    final w = l.words[k];
+    final lines = _song?.lines ?? const <LyricLine>[];
+    final i = lines.indexOf(l);
+    final next = k + 1 < l.words.length
+        ? l.words[k + 1].startMs
+        : (i >= 0 && i + 1 < lines.length ? lines[i + 1].startMs : w.startMs + 900);
+    final span = (next - w.startMs).clamp(120, 1500);
+    final f = ((ms - w.startMs) / span).clamp(0.0, 1.0);
+    final singing = f > 0 && f < 1;
+    return TextSpan(
+      text: w.text,
+      style: style.copyWith(
+        color: Color.lerp(dim, accent, Curves.easeOut.transform(f)),
+        shadows: singing && look.motion != Motion.off
+            ? [
+                Shadow(
+                  color: accent.withValues(alpha: 0.5 * (1 - (2 * f - 1).abs())),
+                  blurRadius: 14,
+                ),
+              ]
+            : null,
+      ),
+    );
+  }
+
   Widget _line(LyricLine l, int i) {
     final scheme = Theme.of(context).colorScheme;
     final on = i == _active;
@@ -1001,11 +1091,8 @@ class _LyricsViewState extends State<LyricsView> {
                     builder: (_, ms, _) => Text.rich(
                       TextSpan(
                         children: [
-                          for (final w in l.words)
-                            TextSpan(
-                              text: w.text,
-                              style: style.copyWith(color: ms >= w.startMs ? scheme.primary : dim),
-                            ),
+                          for (var k = 0; k < l.words.length; k++)
+                            _word(l, k, ms, style, dim, scheme.primary),
                         ],
                       ),
                       textAlign: align,

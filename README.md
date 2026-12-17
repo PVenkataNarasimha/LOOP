@@ -102,6 +102,15 @@ terms of the services they connect to.
 - A short first-run setup: welcome, music sources (each installed only after
   you confirm, or skipped), performance mode, and listening choices
 
+**LOOP for Windows**
+- A full music player for the PC (`desktop/`), using the same music sources,
+  that pairs with the phone by QR code: see and control what plays on either
+  device, and move the music between them (the receiving device starts first)
+- Next and Previous start in about a tenth of a second (the next song is
+  prepared ahead); Windows media keys and the media flyout control LOOP
+- Settings in modules like the phone's; covers cached on disk; small memory
+  use (about 50 MB)
+
 **Other**
 - LAN listening sessions, themes and layout customization
 - Checks GitHub Releases for updates and installs them from inside the app,
@@ -112,6 +121,10 @@ Download the APK from the
 [latest release](https://github.com/PVenkataNarasimha/LOOP/releases/latest)
 and open it on an arm64 Android phone (Android 7 or newer). Later updates are
 offered inside LOOP under Settings.
+
+For Windows (10 or 11, 64-bit), download `LOOP.exe` from the same release and
+run it; it needs no installer. Pair it with the phone from the phone's
+Settings → Computer. Details: [desktop/README.md](desktop/README.md).
 
 ## Building
 You need Flutter (stable), JDK 17, Rust with the `aarch64-linux-android`
@@ -132,7 +145,8 @@ Release builds are signed with the key described by `LOOP_KEY_PROPERTIES`
 debug key is used, and such an APK cannot update an installed release.
 
 ### Development
-- `flutter test` runs the Dart tests; `cargo test` in `native/` the Rust ones.
+- `flutter test` runs the Dart tests; `cargo test` in `native/` and `desktop/`
+  the Rust ones. `scripts/build-desktop.sh` builds `build/windows/LOOP.exe`.
 - `dart format lib test` (the width is set to 100 in `analysis_options.yaml`)
   and `flutter analyze` before sending changes.
 

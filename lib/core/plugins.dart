@@ -673,10 +673,13 @@ class PluginManager extends ChangeNotifier {
     return [for (var r = 0; r < 3; r++) ...list.where((s) => rank(s) == r)].take(12).toList();
   }
 
-  /// Looks up a cover for a song that came without one.
+  /// Looks up a cover for a song that came without one: the same song's
+  /// cover from another source, verified with [sameSong] (title, artist and
+  /// length). Null rather than a cover of a different song.
   Future<String?> artFor(Track t) async {
     try {
-      return (await _match(t)).art;
+      final found = await alternative(t);
+      return found?.art;
     } catch (_) {
       return null;
     }
@@ -867,7 +870,10 @@ class PluginManager extends ChangeNotifier {
                 source: id,
               )).map((e) => e.track).whereType<Track>().toList()
               ..sort((a, b) => matchScore(t, b).compareTo(matchScore(t, a)));
-        if (found.isNotEmpty && matchScore(t, found.first) >= 2) return found.first;
+        // A shared artist alone is not enough: the title must match too.
+        final same = found.where((c) => sameSong(t, c));
+        if (same.isNotEmpty) return same.first;
+        if (found.isNotEmpty && matchScore(t, found.first) >= 4) return found.first;
       } catch (_) {
         // Try the next source.
       }

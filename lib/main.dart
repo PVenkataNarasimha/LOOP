@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,10 +11,12 @@ import 'core/downloads.dart';
 import 'core/equalizer.dart';
 import 'core/jam.dart';
 import 'core/library.dart';
+import 'core/pc_link.dart';
 import 'core/player.dart';
 import 'core/plugins.dart';
 import 'core/recommend.dart';
 import 'core/smart.dart';
+import 'ui/computer_page.dart';
 import 'ui/glass.dart';
 import 'ui/home.dart';
 import 'ui/logo.dart';
@@ -66,6 +70,8 @@ Future<Widget> _boot() async {
   await equalizer.init();
   jam = Jam(player);
   player.leaveLan = jam.leave;
+  pcLink = PcLink(player, library: library);
+  unawaited(_startPcLink());
   player.current.addListener(() => updateAccent(player.current.value?.art));
   String? startupError;
   try {
@@ -98,6 +104,18 @@ Future<Widget> _boot() async {
     updater.check();
   });
   return LoopApp(startupError: startupError, onboard: onboard);
+}
+
+/// Connects to LOOP for Windows, if this phone was paired with a computer.
+Future<void> _startPcLink() async {
+  String? name;
+  try {
+    final d = await const MethodChannel('loop/power').invokeMapMethod<String, Object>('device');
+    name = d?['name'] as String?;
+  } catch (_) {
+    // Not on Android (tests): the PC shows "Phone".
+  }
+  await pcLink.init(phoneName: name);
 }
 
 /// Reads the phone's memory, processors and screen. The first time LOOP runs
@@ -179,6 +197,9 @@ class _ShellState extends State<Shell> {
   final _content = GlobalKey();
   final _keys = List.generate(4, (_) => GlobalKey<NavigatorState>());
 
+  // Back from the background: look for the computer at once.
+  late final AppLifecycleListener _life;
+
   void _notice() {
     if (mounted) toast(context, player.notice.value.$2);
   }
@@ -186,6 +207,7 @@ class _ShellState extends State<Shell> {
   @override
   void dispose() {
     player.notice.removeListener(_notice);
+    _life.dispose();
     super.dispose();
   }
 
@@ -193,6 +215,7 @@ class _ShellState extends State<Shell> {
   void initState() {
     super.initState();
     player.notice.addListener(_notice);
+    _life = AppLifecycleListener(onResume: () => pcLink.reconnect());
     // A message sent while LOOP was starting is shown once the screen is here.
     if (player.notice.value.$1 > 0) WidgetsBinding.instance.addPostFrameCallback((_) => _notice());
     if (widget.startupError != null) {
@@ -304,6 +327,7 @@ class _ShellState extends State<Shell> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  const PcBar(),
                   const PillPlayer(),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
@@ -348,7 +372,10 @@ class _ShellState extends State<Shell> {
                     heightFactor: 1,
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 620),
-                      child: const PillPlayer(),
+                      child: const Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [PcBar(), PillPlayer()],
+                      ),
                     ),
                   ),
                 ),

@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'jam.dart';
 import 'library.dart';
 import 'models.dart';
+import 'pc_link.dart';
 import 'plugins.dart';
 
 enum Repeat { off, all, one }
@@ -50,7 +51,7 @@ enum Repeat { off, all, one }
 );
 
 /// Owns the queue. Streams are resolved when a song starts, because links expire.
-class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer {
+class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer, PcPlayer {
   LoopPlayer(this.plugins, this.library) {
     _audio.playbackEventStream.listen((_) => _publish(), onError: (Object e, _) => _onError(e));
     _audio.playingStream.listen((on) {
@@ -449,6 +450,21 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
     await _start(start);
   }
 
+  /// Plays a queue handed over by LOOP for Windows, from where it was there.
+  @override
+  Future<void> resume(List<Track> list, int start, int ms) async {
+    if (list.isEmpty || start < 0 || start >= list.length) return;
+    _leaving();
+    _rec = null;
+    list = list.map(_mine).toList();
+    _radio = false;
+    _ordered = List.of(list);
+    shuffled.value = false;
+    tracks.value = List.of(list);
+    _failures = 0;
+    await _start(start, at: Duration(milliseconds: ms));
+  }
+
   /// Plays one song, then fills the queue with similar ones.
   Future<void> playWithRadio(Track t) async {
     await playAll([t]);
@@ -646,10 +662,20 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer 
       _publish();
       _saveSoon();
       unawaited(_keepGoing());
+      if (t.art == null && !t.isLocal) unawaited(_findCover(t, gen));
     } catch (e) {
       if (gen != _generation || e is PlayerInterruptedException) return;
       await _recover(i, t, e, gen, at);
     }
+  }
+
+  /// A song that came without a cover gets the same song's cover from
+  /// another source (checked title, artist and length by [PluginManager.artFor]),
+  /// for the notification, lock screen and mini-player. Never a guess.
+  Future<void> _findCover(Track t, int gen) async {
+    final art = await plugins.artFor(t);
+    if (art == null || gen != _generation || current.value?.id != t.id) return;
+    mediaItem.add(mediaItem.value?.copyWith(artUri: artUri(art)));
   }
 
   /// How long a source may take to give a link, and the audio to load.

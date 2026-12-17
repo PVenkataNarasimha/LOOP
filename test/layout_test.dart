@@ -8,6 +8,7 @@ import 'package:loop/core/recommend.dart';
 import 'package:loop/core/smart.dart';
 import 'package:loop/core/equalizer.dart';
 import 'package:loop/core/jam.dart';
+import 'package:loop/core/pc_link.dart';
 import 'package:loop/core/library.dart';
 import 'package:loop/core/models.dart';
 import 'package:loop/core/player.dart';
@@ -95,6 +96,7 @@ void main() {
       ];
     player = LoopPlayer(plugins, library);
     jam = Jam(player);
+    pcLink = PcLink(player);
     equalizer = EqualizerSettings(player.equalizer);
     downloads = DownloadManager(plugins, library);
     await downloads.init(await Directory.systemTemp.createTemp('loop_test'));

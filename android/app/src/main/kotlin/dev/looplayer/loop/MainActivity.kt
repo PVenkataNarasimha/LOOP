@@ -158,6 +158,8 @@ class MainActivity : AudioServiceActivity() {
             "sdk" to Build.VERSION.SDK_INT,
             "maker" to Build.MANUFACTURER,
             "model" to Build.MODEL,
+            // The name people gave the phone, such as "Galaxy S23"; shown on the PC.
+            "name" to (Settings.Global.getString(app.contentResolver, "device_name") ?: Build.MODEL),
         )
     }
 

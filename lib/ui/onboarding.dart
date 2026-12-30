@@ -303,7 +303,8 @@ class _Sources extends StatelessWidget {
         title: 'Music sources',
         text:
             'Online music comes from optional .bex plugins that you choose. Nothing is '
-            'installed without your yes, and you can skip this and play your own files.',
+            'installed without your yes; installed ones update themselves. You can skip '
+            'this and play your own files.',
         children: [
           for (final r in plugins.repos)
             Padding(

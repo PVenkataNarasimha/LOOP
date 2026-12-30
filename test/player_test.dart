@@ -8,6 +8,7 @@ void main() {
   ({bool playing, AudioProcessingState state}) state({
     bool audioPlaying = false,
     bool starting = false,
+    bool interrupted = false,
     bool resolving = false,
     bool hasTrack = true,
     bool failed = false,
@@ -15,6 +16,7 @@ void main() {
   }) => systemState(
     audioPlaying: audioPlaying,
     starting: starting,
+    interrupted: interrupted,
     resolving: resolving,
     hasTrack: hasTrack,
     failed: failed,
@@ -30,6 +32,13 @@ void main() {
       expect(s.state, AudioProcessingState.loading);
     });
 
+    test('a phone call does not cost the foreground service', () {
+      // Android 12+ would refuse to give it back while the phone is locked.
+      final s = state(interrupted: true);
+      expect(s.playing, isTrue);
+      expect(s.state, AudioProcessingState.buffering);
+    });
+
     test('a paused song is not playing', () {
       expect(state().playing, isFalse);
       expect(state(audioPlaying: true).playing, isTrue);
@@ -41,6 +50,26 @@ void main() {
       expect(state(audio: ProcessingState.idle, failed: true).state, AudioProcessingState.error);
       expect(state(audio: ProcessingState.idle, hasTrack: false).state, AudioProcessingState.idle);
     });
+  });
+
+  test('a song that breaks midway resumes where it was heard last', () {
+    final t = DateTime(2026);
+    PlaybackEvent event(ProcessingState s) => PlaybackEvent(
+      processingState: s,
+      updateTime: t,
+      updatePosition: const Duration(seconds: 10),
+      duration: const Duration(minutes: 4),
+    );
+    Duration at(ProcessingState s, int seconds, {bool playing = true}) => positionAt(
+      event(s),
+      playing: playing,
+      now: t.add(Duration(seconds: seconds)),
+    );
+    expect(at(ProcessingState.ready, 92), const Duration(seconds: 102));
+    expect(at(ProcessingState.buffering, 92), const Duration(seconds: 10));
+    expect(at(ProcessingState.ready, 92, playing: false), const Duration(seconds: 10));
+    expect(at(ProcessingState.ready, 900), const Duration(minutes: 4));
+    expect(positionAt(null, playing: true, now: t), Duration.zero);
   });
 
   group('saved queue', () {

@@ -585,6 +585,80 @@ class TrackTile extends StatelessWidget {
   }
 }
 
+/// Swipe actions on a song's row: right adds it to a playlist, left does
+/// [onLeft]. The song's menu offers the same actions without swiping.
+class SwipeSong extends StatelessWidget {
+  const SwipeSong(
+    this.track, {
+    super.key,
+    required this.child,
+    this.onLeft,
+    this.leftIcon = Icons.queue_play_next_rounded,
+    this.leftLabel = 'Play next',
+    this.leftRemoves = false,
+  });
+  final Track track;
+  final Widget child;
+  final VoidCallback? onLeft;
+  final IconData leftIcon;
+  final String leftLabel;
+
+  /// Shows the left action in the colour for removing.
+  final bool leftRemoves;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    Widget side(IconData icon, String label, Color back, Color front, {bool end = false}) =>
+        ExcludeSemantics(
+          child: Container(
+            color: back,
+            alignment: end ? Alignment.centerRight : Alignment.centerLeft,
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 10,
+              children: [
+                Icon(icon, color: front),
+                Text(
+                  label,
+                  style: TextStyle(color: front, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+          ),
+        );
+    return Dismissible(
+      key: ValueKey(track.id),
+      direction: onLeft == null ? DismissDirection.startToEnd : DismissDirection.horizontal,
+      background: side(
+        Icons.playlist_add_rounded,
+        'Add to playlist',
+        scheme.primaryContainer,
+        scheme.onPrimaryContainer,
+      ),
+      secondaryBackground: side(
+        leftIcon,
+        leftLabel,
+        leftRemoves ? scheme.errorContainer : scheme.secondaryContainer,
+        leftRemoves ? scheme.onErrorContainer : scheme.onSecondaryContainer,
+        end: true,
+      ),
+      // The row always slides back; a removed song leaves with its list. The
+      // same song may be in the queue twice, which Dismissible cannot remove.
+      confirmDismiss: (direction) async {
+        if (direction == DismissDirection.endToStart) {
+          onLeft?.call();
+        } else {
+          _pickPlaylist(context, track);
+        }
+        return false;
+      },
+      child: child,
+    );
+  }
+}
+
 /// The name shown for where a song comes from.
 String sourceLabel(Track t) =>
     t.isLocal ? 'On this phone' : (t.source == 'match' ? 'Imported' : plugins.nameOf(t.source));

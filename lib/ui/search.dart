@@ -605,7 +605,11 @@ class _SearchScreenState extends State<SearchScreen> {
         }
         final e = items[i];
         if (e.track case final t?) {
-          return SearchResult(t, adding: widget.adding, onPlay: () => _play(t));
+          return SwipeSong(
+            t,
+            onLeft: () => player.addNext(t),
+            child: SearchResult(t, adding: widget.adding, onPlay: () => _play(t)),
+          );
         }
         return ListTile(
           leading: Cover(e.art, size: 48, radius: 10, round: e.kind == EntryKind.artist),

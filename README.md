@@ -20,8 +20,12 @@ terms of the services they connect to.
   then tries the same song from another installed source (checked by title,
   artist and length), then skips; it stops after four failures in a row and
   says why. A stalled stream is caught after 25 seconds
+- When the connection drops, the music waits up to 10 minutes for it and goes
+  on from the same second, also with the phone locked
 - Keep the music going: when the queue is nearly over LOOP adds similar
   songs, ordered by what you play, like and skip (can be turned off)
+- Swipe a song in the queue right to add it to a playlist, or left to remove
+  it; in search results, right adds to a playlist and left plays it next
 - Sleep timer: after a set time or at the end of the song
 - Equalizer using Android's built-in effect: per-band gains, built-in presets
   (Flat, Bass boost, Treble boost, Vocal, Loudness) and your own presets
@@ -93,6 +97,8 @@ terms of the services they connect to.
 **Plugins**
 - Install from plugin repositories or from a `.bex` file; updates, versions,
   on/off switch, error messages and a log of recent activity per plugin
+- Installed plugins update themselves (checked once a day). A `.bex` file you
+  installed yourself is replaced only by a newer version
 - Checksums are verified for plugins published as GitHub release files
 
 **Home and first run**

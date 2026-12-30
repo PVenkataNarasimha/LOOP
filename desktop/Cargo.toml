@@ -1,6 +1,6 @@
 [package]
 name = "loop_desktop"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 license = "GPL-2.0-only"
 description = "LOOP for Windows: shows and controls what plays on your phone, and plays it here."

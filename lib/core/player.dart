@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'device.dart';
 import 'jam.dart';
 import 'library.dart';
 import 'models.dart';
@@ -22,20 +23,24 @@ enum Repeat { off, all, one }
 ///
 /// Android keeps LOOP as a foreground service, with a wake lock, only while
 /// this says "playing". So a song that is about to start ([starting]) counts as
-/// playing, and the session never reports idle while a queue exists: idle makes
-/// audio_service stop the service, and a stopped service may not be started
-/// again from the background on Android 12 and later.
+/// playing, as does one a phone call has [interrupted], and the session never
+/// reports idle while a queue exists: idle makes audio_service stop the service,
+/// and a stopped service may not be started again from the background on
+/// Android 12 and later.
 ({bool playing, AudioProcessingState state}) systemState({
   required bool audioPlaying,
   required bool starting,
+  required bool interrupted,
   required bool resolving,
   required bool hasTrack,
   required bool failed,
   required ProcessingState audio,
 }) => (
-  playing: audioPlaying || starting,
+  playing: audioPlaying || starting || interrupted,
   state: resolving
       ? AudioProcessingState.loading
+      : interrupted
+      ? AudioProcessingState.buffering
       : switch (audio) {
           ProcessingState.idle =>
             !hasTrack
@@ -53,11 +58,17 @@ enum Repeat { off, all, one }
 /// Owns the queue. Streams are resolved when a song starts, because links expire.
 class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer, PcPlayer {
   LoopPlayer(this.plugins, this.library) {
-    _audio.playbackEventStream.listen((_) => _publish(), onError: (Object e, _) => _onError(e));
+    _audio.playbackEventStream.listen((e) {
+      if (e.processingState != ProcessingState.idle) _lastEvent = e;
+      _publish();
+    });
+    // just_audio 0.10 reports a song that breaks midway only here.
+    _audio.errorStream.listen(_onError);
     _audio.playingStream.listen((on) {
       _account();
       if (on) {
         _starting = false;
+        _endInterruption();
         _startClock();
       }
       _publish();
@@ -80,6 +91,48 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
   /// next link is fetched. See [systemState].
   bool _starting = false;
 
+  // ---- Calls and other apps' sound ----------------------------------------------
+
+  /// Set while a call, voice message or navigation prompt has paused the music
+  /// for a moment; the music goes on when it ends. See [systemState].
+  Timer? _interruption;
+
+  /// How long that may last. Android keeps LOOP awake meanwhile, so an app that
+  /// never gives the sound back must not hold it forever.
+  static const interruptionLimit = Duration(minutes: 30);
+
+  void _endInterruption() {
+    _interruption?.cancel();
+    _interruption = null;
+  }
+
+  void _onInterruption(AudioInterruptionEvent e) {
+    // Android lowers the volume by itself.
+    if (e.type == AudioInterruptionType.duck) return;
+    if (!e.begin) {
+      if (_interruption == null || e.type != AudioInterruptionType.pause) return;
+      if (_remote != null) {
+        _audio.play();
+      } else {
+        play();
+      }
+      return;
+    }
+    if (!_audio.playing && !_starting) {
+      // Another app took the sound for good while a call had paused LOOP.
+      if (e.type == AudioInterruptionType.unknown) _endInterruption();
+    } else if (e.type == AudioInterruptionType.pause) {
+      _interruption ??= Timer(interruptionLimit, () {
+        _interruption = null;
+        _publish();
+      });
+    }
+    // Not [pause]: a LAN guest pauses only this phone.
+    _starting = false;
+    _audio.pause();
+    _publish();
+  }
+
   /// Where a restored song resumes; used until it is loaded.
   Duration _resumeAt = Duration.zero;
 
@@ -99,6 +152,10 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
   /// Where the song playing now comes from, when that is not its own source:
   /// "Downloaded", or the name of a source standing in for a broken one.
   final playingFrom = ValueNotifier<String?>(null);
+
+  /// The last event before a song broke. The error's own event carries an old
+  /// position (just_audio on Android), so [_onError] works it out from this.
+  PlaybackEvent? _lastEvent;
 
   /// What has been tried for the song that is failing.
   _Recovery? _rec;
@@ -134,6 +191,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
   final equalizer = AndroidEqualizer();
   late final _audio = AudioPlayer(
     useProxyForRequestHeaders: false,
+    handleInterruptions: false, // See [_onInterruption].
     audioPipeline: AudioPipeline(androidAudioEffects: [equalizer]),
   );
 
@@ -241,7 +299,10 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
     _sleep = Timer(d, () {
       sleepAt.value = null;
       if (_remote != null) leaveLan?.call();
+      _endInterruption(); // Sleep during a call: do not start again after it.
+      _starting = false;
       _audio.pause();
+      _publish();
     });
   }
 
@@ -362,6 +423,13 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
   Future<void> setup() async {
     final session = await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.music());
+    session.interruptionEventStream.listen(_onInterruption);
+    session.becomingNoisyEventStream.listen((_) {
+      _endInterruption();
+      _starting = false;
+      _audio.pause();
+      _publish();
+    });
     final dir = await getApplicationSupportDirectory();
     _sessionFile = File('${dir.path}/session.json');
     await _restore();
@@ -695,6 +763,13 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
       rec.noFile = true;
       return _start(i, at: at, autoplay: _starting, again: true);
     }
+    // No connection: every other source and song would fail too, so wait for it
+    // instead of using up the retries and stopping.
+    if (!t.isLocal && _starting && await _waitOnline(gen)) {
+      if (gen != _generation) return;
+      return _start(i, at: at, autoplay: _starting, again: true);
+    }
+    if (gen != _generation) return;
     if (isTemporaryFailure(e) && rec.retries < 1) {
       rec.retries++;
       await Future<void>.delayed(const Duration(milliseconds: 1200));
@@ -733,12 +808,37 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
     }
   }
 
+  /// How long music waits for a lost connection before it gives up.
+  static const offlineLimit = Duration(minutes: 10);
+
+  /// If the phone is offline, waits until it is back; true when it is.
+  /// False when it was online all along, when paused meanwhile, or after
+  /// [offlineLimit]. The session still says playing, so Android keeps LOOP awake.
+  Future<bool> _waitOnline(int gen) async {
+    Future<bool> offline() async => (await Device.network())?.online == false;
+    if (!await offline()) return false;
+    _say('No internet. The music continues when it is back');
+    final end = DateTime.now().add(offlineLimit);
+    while (gen == _generation && _starting && DateTime.now().isBefore(end)) {
+      await Future<void>.delayed(const Duration(seconds: 2));
+      if (!await offline()) return _starting;
+    }
+    return false;
+  }
+
   void _onError(Object e) {
     debugPrint('LOOP: playback error: $e');
     final t = current.value;
     if (resolving.value || t == null) return;
     final rec = _rec ??= _Recovery(t.id);
-    final at = _audio.position + const Duration(milliseconds: 1);
+    final at = positionAt(_lastEvent, playing: _audio.playing, now: DateTime.now());
+    // A long song may break more than once; it starts afresh once it got further.
+    if (at - rec.brokeAt > const Duration(seconds: 30)) {
+      rec
+        ..midSong = 0
+        ..retries = 0;
+    }
+    rec.brokeAt = at;
     // Most errors in the middle of a song are expired links: fetch a new one.
     if (rec.midSong < 2) {
       rec.midSong++;
@@ -798,6 +898,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
 
   @override
   Future<void> pause() async {
+    _endInterruption();
     if (_sent('pause')) return;
     _starting = false;
     await _audio.pause();
@@ -855,6 +956,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
   Future<void> stop() async {
     _generation++;
     _starting = false;
+    _endInterruption();
     await _save();
     await _audio.stop();
     _holdWifi(false);
@@ -880,6 +982,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
     final s = systemState(
       audioPlaying: _audio.playing,
       starting: _starting,
+      interrupted: _interruption != null,
       resolving: resolving.value,
       hasTrack: current.value != null,
       failed: error.value != null,
@@ -904,6 +1007,15 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
     );
     if (current.value != null) _saveSoon();
   }
+}
+
+/// How far a song had got at [now], going by its last event [e].
+Duration positionAt(PlaybackEvent? e, {required bool playing, required DateTime now}) {
+  if (e == null) return Duration.zero;
+  if (!playing || e.processingState != ProcessingState.ready) return e.updatePosition;
+  final at = e.updatePosition + now.difference(e.updateTime);
+  final end = e.duration;
+  return end != null && at > end ? end : at;
 }
 
 /// The saved queue, as written to session.json.
@@ -961,6 +1073,9 @@ class _Recovery {
   final Set<String> tried = {};
   int retries = 0, lookups = 0, midSong = 0, steps = 0;
 
+  /// Where the song last broke off.
+  Duration brokeAt = Duration.zero;
+
   /// Whether the failed attempt played a saved file, and whether to skip it.
   bool fromFile = false, noFile = false;
 }
@@ -970,9 +1085,10 @@ class _Recovery {
 bool isTemporaryFailure(Object e) {
   if (e is TimeoutException || e is SocketException || e is HttpException) return true;
   if (e is PlayerException) {
-    // ExoPlayer reports network trouble with codes 2000 to 2999.
+    // ExoPlayer's network trouble is 2000 to 2999, but just_audio reports
+    // most of it on Android as 0 (ExoPlaybackException.TYPE_SOURCE).
     final c = e.code;
-    return c >= 2000 && c < 3000;
+    return c == 0 || c >= 2000 && c < 3000;
   }
   final s = '$e'.toLowerCase();
   return s.contains('timed out') ||
@@ -989,7 +1105,7 @@ String failureReason(Object e, Track t) {
   if (e is PluginException) return '$e';
   if (e is PlayerException) {
     final c = e.code;
-    if (c >= 2000 && c < 3000) return 'The connection failed while loading "${t.title}"';
+    if (c == 0 || c >= 2000 && c < 3000) return 'The connection failed while loading "${t.title}"';
     if (c >= 3000 && c < 5000) return 'The audio of "${t.title}" could not be read';
   }
   return 'Could not play "${t.title}"';

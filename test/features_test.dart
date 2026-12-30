@@ -256,6 +256,8 @@ void main() {
       expect(isTemporaryFailure(TimeoutException('x')), isTrue);
       expect(isTemporaryFailure(const SocketException('down')), isTrue);
       expect(isTemporaryFailure(PlayerException(2001, 'net', null)), isTrue);
+      // just_audio's code for a stream that broke on Android.
+      expect(isTemporaryFailure(PlayerException(0, 'Source error', null)), isTrue);
       expect(isTemporaryFailure(PlayerException(4001, 'codec', null)), isFalse);
       expect(isTemporaryFailure(PluginException('No audio found for this song')), isFalse);
       expect(isTemporaryFailure(PluginException('HTTP 503 from server')), isTrue);

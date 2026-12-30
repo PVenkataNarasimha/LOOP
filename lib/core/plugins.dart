@@ -212,12 +212,44 @@ class PluginManager extends ChangeNotifier {
   Future<void> init() async {
     await prepare();
     await loadAll();
-    unawaited(_checkForUpdates());
   }
 
-  /// Looks for plugin updates in the background at most once a day, so
-  /// fixes (such as a source that changed how it streams) reach the
-  /// listener as "Update" on the Plugins page. Nothing is installed here.
+  Future<List<String>>? _updating;
+
+  /// Updates tried by [autoUpdate] since LOOP started, so one that fails is
+  /// not downloaded again every time the screen opens.
+  final Set<String> _tried = {};
+
+  /// Installs updates of installed plugins, so fixes (such as a source that
+  /// changed how it streams) reach everyone; looks for them once a day.
+  /// Returns the names of the plugins it updated.
+  Future<List<String>> autoUpdate() =>
+      _updating ??= _autoUpdate().whenComplete(() => _updating = null);
+
+  Future<List<String>> _autoUpdate() async {
+    await ready;
+    await _checkForUpdates();
+    return installUpdates(again: false);
+  }
+
+  /// Installs every update found; with [again] also those that failed before.
+  Future<List<String>> installUpdates({bool again = true}) async {
+    final done = <String>[];
+    for (final p in catalogue.where((p) => updates.contains(p.id)).toList()) {
+      if (!_tried.add('${p.id} ${p.version}') && !again) continue;
+      final working = loaded.containsKey(p.id);
+      await install(p);
+      if (!updates.contains(p.id)) {
+        done.add(p.name);
+      } else if (working && errors[p.id] != null) {
+        // The version already here still works: keep the failure in its log.
+        _log(p.id, 'Update', error: errors.remove(p.id));
+        notifyListeners();
+      }
+    }
+    return done;
+  }
+
   Future<void> _checkForUpdates() async {
     if (repos.isEmpty) return;
     final last = DateTime.fromMillisecondsSinceEpoch(_prefs.getInt('plugins.checked') ?? 0);
@@ -426,7 +458,8 @@ class PluginManager extends ChangeNotifier {
     _findUpdates(); // Newer versions in the fresh catalogue.
     for (final p in catalogue) {
       final have = _prefs.getString('digest.${p.id}');
-      if (!installed.containsKey(p.id) || have == null) continue;
+      final now = installed[p.id];
+      if (now == null || have == null || newerPlugin(now.version, p.version)) continue;
       final digest = await _digestFor(p.url);
       if (digest != null && digest != have) updates.add(p.id);
     }
@@ -497,13 +530,17 @@ class PluginManager extends ChangeNotifier {
     }
   }
 
-  Future<PluginInfo> _install(String path, String digest) async {
+  Future<PluginInfo> _install(String path, String? digest) async {
     final info = _fromManifest(
       await _native({'op': 'install', 'file': path, 'dir': _dir.path}) as Map,
     );
     installed[info.id] = info;
     await _readCaps(info.id);
-    await _prefs.setString('digest.${info.id}', digest);
+    if (digest == null) {
+      await _prefs.remove('digest.${info.id}');
+    } else {
+      await _prefs.setString('digest.${info.id}', digest);
+    }
     updates.remove(info.id);
     _log(info.id, 'Installed version ${info.version}');
     if (!disabled.contains(info.id)) await _load(info.id);
@@ -515,8 +552,9 @@ class PluginManager extends ChangeNotifier {
       _fromManifest(await _native({'op': 'inspect', 'file': path}) as Map);
 
   Future<void> installFile(String path) async {
-    final digest = 'sha256:${sha256.convert(await File(path).readAsBytes())}';
-    final info = await _install(path, digest);
+    // No checksum is kept for the user's own file, so only a newer version of
+    // the plugin replaces it, not a different build of the same one.
+    final info = await _install(path, null);
     notifyListeners();
     if (errors[info.id] != null) throw PluginException(errors[info.id]!);
   }

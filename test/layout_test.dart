@@ -302,4 +302,53 @@ void main() {
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 50));
   });
+
+  testWidgets('swiping a song in the queue removes it or adds it to a playlist', (t) async {
+    final songs = library.recent;
+    // The second song is queued twice.
+    player.tracks.value = [songs[0], songs[1], songs[1], songs[2]];
+    player.index = 0;
+    player.current.value = songs[0];
+    await t.pumpWidget(
+      const MaterialApp(
+        home: Material(child: SingleChildScrollView(child: QueueList())),
+      ),
+    );
+    List<String> queue() => [for (final q in player.tracks.value) q.id];
+    Future<void> swipe(Finder f, double dx) async {
+      await t.drag(f, Offset(dx, 0));
+      await settle(t);
+    }
+
+    await swipe(find.text(songs[1].title).first, -600);
+    expect(queue(), [songs[0].id, songs[1].id, songs[2].id]);
+    expect(t.takeException(), isNull);
+    await swipe(find.text(songs[0].title), -600);
+    expect(queue().first, songs[0].id, reason: 'the song playing stays');
+
+    await swipe(find.text(songs[2].title), 600);
+    expect(find.text('New playlist'), findsOneWidget);
+    expect(find.text('Focus'), findsOneWidget);
+    Navigator.of(t.element(find.text('Focus'))).pop();
+    await settle(t);
+    expect(queue(), [songs[0].id, songs[1].id, songs[2].id]);
+
+    // In search, left means Play next.
+    await t.pumpWidget(
+      MaterialApp(
+        home: Material(
+          child: SwipeSong(
+            songs[3],
+            onLeft: () => player.addNext(songs[3]),
+            child: SearchResult(songs[3], onPlay: () {}),
+          ),
+        ),
+      ),
+    );
+    await swipe(find.text(songs[3].title), -600);
+    expect(queue(), [songs[0].id, songs[3].id, songs[1].id, songs[2].id]);
+    expect(find.text(songs[3].title), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 5));
+  });
 }

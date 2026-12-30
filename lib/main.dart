@@ -96,6 +96,7 @@ Future<Widget> _boot() async {
       plugins
           .loadAll()
           .then((_) {
+            unawaited(_updatePlugins());
             downloads.resume();
             return smart.run();
           })
@@ -104,6 +105,16 @@ Future<Widget> _boot() async {
     updater.check();
   });
   return LoopApp(startupError: startupError, onboard: onboard);
+}
+
+/// Keeps installed plugins up to date; checks at most once a day.
+Future<void> _updatePlugins() async {
+  try {
+    final done = await plugins.autoUpdate();
+    if (done.isNotEmpty) player.say('Updated ${done.join(', ')}');
+  } catch (e) {
+    debugPrint('LOOP: plugins not updated: $e');
+  }
 }
 
 /// Connects to LOOP for Windows, if this phone was paired with a computer.
@@ -215,7 +226,12 @@ class _ShellState extends State<Shell> {
   void initState() {
     super.initState();
     player.notice.addListener(_notice);
-    _life = AppLifecycleListener(onResume: () => pcLink.reconnect());
+    _life = AppLifecycleListener(
+      onResume: () {
+        pcLink.reconnect();
+        _updatePlugins(); // LOOP can stay open for days.
+      },
+    );
     // A message sent while LOOP was starting is shown once the screen is here.
     if (player.notice.value.$1 > 0) WidgetsBinding.instance.addPostFrameCallback((_) => _notice());
     if (widget.startupError != null) {

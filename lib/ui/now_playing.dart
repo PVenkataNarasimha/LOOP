@@ -709,14 +709,21 @@ class QueueList extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           for (var i = from; i < list.length; i++)
-            TrackTile(
+            SwipeSong(
               list[i],
-              note: switch (jam.addedBy(list[i])) {
-                final name? => 'Added by $name',
-                null => null,
-              },
-              onTap: () => player.jumpTo(i),
-              onRemove: i == player.index ? null : () => player.removeAt(i),
+              onLeft: i == player.index ? null : () => player.removeAt(i),
+              leftIcon: Icons.delete_outline_rounded,
+              leftLabel: 'Remove',
+              leftRemoves: true,
+              child: TrackTile(
+                list[i],
+                note: switch (jam.addedBy(list[i])) {
+                  final name? => 'Added by $name',
+                  null => null,
+                },
+                onTap: () => player.jumpTo(i),
+                onRemove: i == player.index ? null : () => player.removeAt(i),
+              ),
             ),
         ],
       );

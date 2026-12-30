@@ -35,10 +35,10 @@ class _PluginsPageState extends State<PluginsPage> {
 
   Future<void> _refresh() => _run(() async {
     final failed = await plugins.refreshRepos();
+    final done = await plugins.installUpdates();
     if (failed > 0) return '$failed repositories could not be reached';
-    return plugins.updates.isEmpty
-        ? 'Plugins are up to date'
-        : '${plugins.updates.length} updates found';
+    if (plugins.updates.isNotEmpty) return '${plugins.updates.length} updates did not install';
+    return done.isEmpty ? 'Plugins are up to date' : 'Updated ${done.join(', ')}';
   });
 
   Future<void> _addRepo() async {

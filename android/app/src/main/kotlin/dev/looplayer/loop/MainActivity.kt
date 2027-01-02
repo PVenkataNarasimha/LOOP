@@ -2,6 +2,7 @@ package dev.looplayer.loop
 
 import android.Manifest
 import android.app.ActivityManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -68,6 +69,7 @@ class MainActivity : AudioServiceActivity() {
                         }
                         result.success(null)
                     }
+                    "openUrl" -> result.success(openUrl(app, call.arguments as? String ?: ""))
                     "appSettings" -> {
                         app.startActivity(
                             Intent(
@@ -195,6 +197,19 @@ class MainActivity : AudioServiceActivity() {
             "online" to online,
             "unmetered" to (online && !cm.isActiveNetworkMetered),
         )
+    }
+
+    /** Opens a web page in the browser; false when no app can. */
+    private fun openUrl(app: Context, url: String): Boolean {
+        if (!url.startsWith("https://")) return false
+        return try {
+            app.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            true
+        } catch (e: ActivityNotFoundException) {
+            false
+        }
     }
 
     private fun install(app: Context, name: String): String {

@@ -333,6 +333,29 @@ bool sameSong(Track wanted, Track candidate) {
   return true;
 }
 
+/// Songs held once each, also when a source lists one song twice with its
+/// artists in another order, or a video puts the artist in the title, which
+/// [songKey] alone takes for two songs.
+class SongSet {
+  SongSet([Iterable<Track> songs = const []]) {
+    songs.forEach(add);
+  }
+  final _byTitle = <String, List<Track>>{};
+
+  bool contains(Track t) =>
+      _byTitle[_songTitle(t)]?.any(
+        (s) => s.id == t.id || artistKey(s) == artistKey(t) || sameSong(s, t),
+      ) ??
+      false;
+
+  /// False when the song was there already.
+  bool add(Track t) {
+    if (contains(t)) return false;
+    (_byTitle[_songTitle(t)] ??= []).add(t);
+    return true;
+  }
+}
+
 /// The normalised title without a leading "Artist - " that video sources
 /// put in front ("Daft Punk - One More Time (Official Video)").
 String _songTitle(Track t) {
@@ -387,6 +410,9 @@ Map<String, List<Track>> groupTracks(List<Track> tracks, String? Function(Track)
 }
 
 /// The first artist in a credit such as "A, B & C".
+/// The main artist as a key for counting, empty when unknown.
+String artistKey(Track t) => (mainArtist(t) ?? '').trim().toLowerCase();
+
 String? mainArtist(Track t) => t.artist.split(RegExp(r',|&| feat\.? | x ')).first.trim();
 
 enum SongSort {

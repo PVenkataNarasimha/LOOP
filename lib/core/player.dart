@@ -144,7 +144,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
 
   /// Songs to add when the queue runs out, and whether to add them; set by
   /// the app from the recommendation settings.
-  Future<List<Track>> Function(Track current, List<Track> queue)? suggest;
+  Future<List<Track>> Function(Track current, List<Track> queue, {int want, bool radio})? suggest;
   bool Function() autoQueue = () => false;
 
   // ---- Recovery ---------------------------------------------------------------
@@ -253,7 +253,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
     final t = current.value;
     if (t == null || !_loaded || _remote != null) return;
     _account();
-    if (!_counted && _heard > const Duration(seconds: 1)) library.addSkip(t);
+    if (!_counted && _heard > const Duration(seconds: 1)) library.addSkip(t, _heard);
     if (_audio.playing) _startClock();
   }
 
@@ -501,7 +501,9 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
     duration: t.durationMs == null ? null : Duration(milliseconds: t.durationMs!),
   );
 
-  Future<void> playAll(List<Track> list, [int start = 0]) async {
+  Future<void> playAll(List<Track> list, [int start = 0]) => _playAll(list, start);
+
+  Future<void> _playAll(List<Track> list, int start, {bool radio = false}) async {
     if (list.isEmpty) return;
     if (_sent('add', {'track': shareTrack(list[start])})) {
       _say('Added to the LAN queue: ${list[start].title}');
@@ -510,7 +512,9 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
     _leaving();
     _rec = null;
     list = list.map(_mine).toList();
-    _radio = false;
+    _radio = radio;
+    _removed = {};
+    _suggested = {};
     _ordered = List.of(list);
     shuffled.value = false;
     tracks.value = List.of(list);
@@ -526,6 +530,8 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
     _rec = null;
     list = list.map(_mine).toList();
     _radio = false;
+    _removed = {};
+    _suggested = {};
     _ordered = List.of(list);
     shuffled.value = false;
     tracks.value = List.of(list);
@@ -535,58 +541,95 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
 
   /// Plays one song, then fills the queue with similar ones.
   Future<void> playWithRadio(Track t) async {
-    await playAll([t]);
+    await _playAll([t], 0, radio: true);
     if (_remote != null) return;
-    _radio = true;
-    try {
-      final more = await plugins.radio(t);
-      // Songs added meanwhile stay ahead of the similar ones.
-      if (tracks.value.firstOrNull?.id == t.id && current.value?.id == t.id) _append(more);
-    } catch (_) {
-      // Radio is a bonus; the chosen song still plays.
-    }
+    // Starting the song usually fills the queue: see [_keepGoing]. That does
+    // not happen while repeat is on, or while songs for the queue before this
+    // one were still being found.
+    if (_extension case final running?) await running;
+    final now = current.value;
+    if (_extension != null || !_radio || now == null || now.id != tracks.value.first.id) return;
+    if (tracks.value.length > 1) return;
+    await (_extension = _extend(now).whenComplete(() => _extension = null));
   }
 
   /// True while the queue came from radio, so it keeps itself going.
   bool _radio = false;
 
+  /// Songs taken out of this queue by hand, by [songKey]: not suggested for
+  /// it again.
+  var _removed = <String>{};
+
+  /// Songs LOOP added to this queue by itself, by [songKey].
+  var _suggested = <String>{};
+
+  /// Takes [t] out of what is still to come, if LOOP put it there by itself.
+  /// Returns what puts it back, or null when there was nothing to take out.
+  VoidCallback? dropSuggestion(Track t) {
+    final key = songKey(t);
+    if (_remote != null || !_suggested.contains(key)) return null;
+    final i = tracks.value.indexWhere((q) => songKey(q) == key, index + 1);
+    if (i < 0) return null;
+    final song = tracks.value[i];
+    final ordered = _ordered.indexOf(song);
+    removeAt(i);
+    final queue = _removed;
+    return () {
+      // Another queue may have started since.
+      if (!identical(queue, _removed) || !queue.remove(key)) return;
+      tracks.value = List.of(tracks.value)..insert(i.clamp(index + 1, tracks.value.length), song);
+      _ordered.insert(ordered.clamp(0, _ordered.length), song);
+      _publish();
+    };
+  }
+
   /// Adds [more] to the end of the queue, leaving out songs already in it
-  /// (by id, or the same song from another source).
-  void _append(List<Track> more) {
+  /// (by id, or the same song from another source) and songs taken out of it.
+  void _append(List<Track> more) => appendSuggestions(more);
+
+  @visibleForTesting
+  void appendSuggestions(List<Track> more) {
     final have = {for (final q in tracks.value) q.id};
-    final songs = {for (final q in tracks.value) songKey(q)};
-    final extra = more.where((m) => have.add(m.id) && songs.add(songKey(m))).map(_mine).toList();
+    final songs = SongSet(tracks.value);
+    final extra = more
+        .where((m) => !_removed.contains(songKey(m)) && have.add(m.id) && songs.add(m))
+        .map(_mine)
+        .toList();
     if (extra.isEmpty) return;
+    _suggested.addAll(extra.map(songKey));
+    library.addOffered(extra);
     tracks.value = [...tracks.value, ...extra];
     _ordered = [..._ordered, ...extra];
     _publish();
   }
 
-  /// When the queue is nearly finished, adds songs like the one playing: from
-  /// radio for a radio queue, otherwise from recommendations when they are
-  /// turned on. Nothing is added while a song or the whole queue repeats.
+  /// When the queue is nearly finished, adds songs like the one playing:
+  /// always for a radio queue, otherwise when recommendations are turned on.
+  /// Nothing is added while a song or the whole queue repeats.
   Future<void> _keepGoing() {
     if (_extension case final running?) return running;
     if (_remote != null || repeat.value != Repeat.off) return Future.value();
-    final auto = autoQueue() && suggest != null;
-    if (!_radio && !auto) return Future.value();
+    if (!_radio && !(autoQueue() && suggest != null)) return Future.value();
     if (index < tracks.value.length - 2) return Future.value();
     final now = current.value;
     if (now == null) return Future.value();
-    return _extension = _extend(now, auto).whenComplete(() => _extension = null);
+    return _extension = _extend(now).whenComplete(() => _extension = null);
   }
 
   /// Finding more songs; skipping at the end of the queue waits for it.
   Future<void>? _extension;
 
-  Future<void> _extend(Track now, bool auto) async {
+  Future<void> _extend(Track now) async {
     try {
-      final last = tracks.value.last;
-      final more = _radio && plugins.loaded[last.source] == 'content-resolver'
-          ? await plugins.radio(last, want: 20)
-          : auto
-          ? await suggest!(now, tracks.value)
-          : const <Track>[];
+      final queue = tracks.value;
+      final want = !_radio
+          ? 10
+          : queue.length == 1
+          ? 30
+          : 20;
+      final more = suggest == null
+          ? await plugins.radio(now, want: want)
+          : await suggest!(now, queue, want: want, radio: _radio);
       // The queue may have changed while suggestions were found.
       if (current.value?.id == now.id) _append(more);
     } catch (e) {
@@ -632,6 +675,7 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
     final removed = tracks.value[i];
     tracks.value = List.of(tracks.value)..removeAt(i);
     _ordered.remove(removed);
+    _removed.add(songKey(removed));
     if (i < index) index--;
     _publish();
   }
@@ -850,6 +894,8 @@ class LoopPlayer extends BaseAudioHandler with SeekHandler implements JamPlayer,
   }
 
   void _finished() {
+    _account();
+    if (current.value case final t? when _counted) library.addFinished(t);
     if (sleepAtEnd.value) {
       sleepAtEnd.value = false;
       if (_remote != null) {

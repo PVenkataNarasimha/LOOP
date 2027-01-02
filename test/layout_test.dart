@@ -22,6 +22,7 @@ import 'package:loop/ui/nav_bar.dart';
 import 'package:loop/ui/now_playing.dart';
 import 'package:loop/ui/search.dart';
 import 'package:loop/ui/settings.dart';
+import 'package:loop/ui/star.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -301,6 +302,95 @@ void main() {
     }
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 50));
+  });
+
+  testWidgets('the star popup waits for the main screen and fits both ways', (t) async {
+    addTearDown(t.view.reset);
+    final song = library.recent.first;
+    await size(t, portrait);
+    await t.pumpWidget(const LoopApp());
+    await t.pump(const Duration(seconds: 6));
+    expect(find.byType(StarSheet), findsNothing, reason: 'nothing played yet');
+    await t.pumpWidget(const SizedBox());
+
+    final before = library.recent;
+    for (var i = 0; i < starAfter; i++) {
+      library.addPlay(song);
+    }
+    await t.pumpWidget(const LoopApp());
+    await t.pump();
+    // Another sheet is open: LOOP does not ask over it.
+    final nav = Navigator.of(t.element(find.byType(Shell)), rootNavigator: true);
+    glassSheet<void>(nav.context, const Text('other sheet'));
+    await t.pump(const Duration(seconds: 6));
+    await settle(t);
+    expect(find.byType(StarSheet), findsNothing);
+    nav.pop();
+    await settle(t);
+    await t.pumpWidget(const SizedBox());
+
+    await t.pumpWidget(const LoopApp());
+    await t.pump(const Duration(seconds: 6));
+    await settle(t);
+    expect(find.byType(StarSheet), findsOneWidget);
+    await shot(t, 'star-portrait');
+    await size(t, landscape);
+    await shot(t, 'star-landscape');
+    Navigator.of(t.element(find.byType(StarSheet))).pop();
+    await settle(t);
+    await t.pumpWidget(const SizedBox());
+    library.plays.clear();
+    library.recent = before;
+    await t.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('"Don\'t suggest this" drops a suggested song, and Undo brings it back', (t) async {
+    final songs = library.recent;
+    player.tracks.value = [songs[0]];
+    player.index = 0;
+    player.current.value = songs[0];
+    player.appendSuggestions([songs[1], songs[2]]);
+    List<String> queue() => [for (final q in player.tracks.value) q.id];
+    await t.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(body: SingleChildScrollView(child: QueueList())),
+      ),
+    );
+    await t.longPress(find.text(songs[1].title));
+    await settle(t);
+    await t.tap(find.text("Don't suggest this"));
+    await settle(t);
+    expect(t.takeException(), isNull);
+    expect(library.isBlocked(songs[1]), isTrue);
+    expect(queue(), [songs[0].id, songs[2].id]);
+
+    await t.tap(find.text('Undo'));
+    await settle(t);
+    expect(library.isBlocked(songs[1]), isFalse);
+    expect(queue(), [songs[0].id, songs[1].id, songs[2].id]);
+
+    // A song swiped out of the queue is not suggested for it again.
+    player.removeAt(1);
+    player.appendSuggestions([songs[1], songs[3]]);
+    expect(queue(), [songs[0].id, songs[2].id, songs[3].id]);
+
+    // A song the listener queued stays, though it is not suggested any more.
+    player.tracks.value = [...player.tracks.value, songs[4]];
+    expect(player.dropSuggestion(songs[4]), isNull);
+
+    // Settings lists the song and allows it again.
+    library.block(songs[1]);
+    await t.pumpWidget(const MaterialApp(home: RecommendationsPage()));
+    await settle(t);
+    final page = find.byType(Scrollable).first;
+    await t.scrollUntilVisible(find.text('Allow'), 200, scrollable: page);
+    await t.ensureVisible(find.text('Allow'));
+    await settle(t);
+    await t.tap(find.text('Allow'));
+    await settle(t);
+    expect(library.isBlocked(songs[1]), isFalse);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 7));
   });
 
   testWidgets('swiping a song in the queue removes it or adds it to a playlist', (t) async {

@@ -28,6 +28,7 @@ import 'ui/plugins_page.dart';
 import 'ui/screens.dart';
 import 'ui/search.dart';
 import 'ui/settings.dart';
+import 'ui/star.dart';
 
 final _launch = Stopwatch()..start();
 
@@ -211,12 +212,29 @@ class _ShellState extends State<Shell> {
   // Back from the background: look for the computer at once.
   late final AppLifecycleListener _life;
 
+  Timer? _star;
+
+  /// Asks for a star a moment after LOOP opens, and only on the main screen:
+  /// not over the player, another sheet or the keyboard.
+  void _starSoon() {
+    _star?.cancel();
+    _star = Timer(const Duration(seconds: 5), () async {
+      if (!await starDue() || !mounted) return;
+      final busy =
+          ModalRoute.of(context)?.isCurrent != true ||
+          View.of(context).viewInsets.bottom > 0 ||
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused;
+      if (!busy) await askForStar(context);
+    });
+  }
+
   void _notice() {
     if (mounted) toast(context, player.notice.value.$2);
   }
 
   @override
   void dispose() {
+    _star?.cancel();
     player.notice.removeListener(_notice);
     _life.dispose();
     super.dispose();
@@ -230,8 +248,10 @@ class _ShellState extends State<Shell> {
       onResume: () {
         pcLink.reconnect();
         _updatePlugins(); // LOOP can stay open for days.
+        _starSoon();
       },
     );
+    _starSoon();
     // A message sent while LOOP was starting is shown once the screen is here.
     if (player.notice.value.$1 > 0) WidgetsBinding.instance.addPostFrameCallback((_) => _notice());
     if (widget.startupError != null) {

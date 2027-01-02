@@ -345,6 +345,11 @@ class PluginManager extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// True for a source of videos in general rather than songs. Plugins do not
+  /// say so themselves; their id or name does.
+  bool isVideoSource(String id) =>
+      '$id ${installed[id]?.name ?? ''}'.toLowerCase().contains('video');
+
   String nameOf(String id) =>
       installed[id]?.name ??
       catalogue.where((p) => p.id == id).map((p) => p.name).firstOrNull ??
@@ -778,7 +783,10 @@ class PluginManager extends ChangeNotifier {
   /// Songs similar to [t]; empty when the source has none.
   /// Similar songs. Reads further pages, then asks for songs similar to the
   /// first finds, until there are [want] of them.
-  Future<List<Track>> radio(Track t, {int want = 30}) async {
+  ///
+  /// [quick] asks once only, and searches the artist if that finds nothing: a
+  /// source answers one request at a time, so a full search holds up others.
+  Future<List<Track>> radio(Track t, {int want = 30, bool quick = false}) async {
     final seen = {t.id};
     final found = <Track>[];
     void take(Object? items) {
@@ -799,6 +807,7 @@ class PluginManager extends ChangeNotifier {
     }
 
     String? token = await page(t, null);
+    if (quick && found.isNotEmpty) return found;
     for (var i = 0; i < 4 && token != null && found.length < want; i++) {
       try {
         token = await page(t, token);

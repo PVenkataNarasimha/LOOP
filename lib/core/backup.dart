@@ -18,9 +18,16 @@ class Backup {
     this.look = const {},
     this.repos = const [],
     this.plugins = const [],
+    this.blocked = const [],
+    this.picked = const [],
   });
   final String created;
   final List<Track> liked, recent, searched;
+
+  /// Songs never to suggest, and keys of songs added to playlists singly.
+  /// Backups made before LOOP had them leave both out.
+  final List<Track> blocked;
+  final List<String> picked;
   final List<String> queries;
   final List<Playlist> playlists;
   final Map<String, Object> look;
@@ -47,6 +54,8 @@ class Backup {
       'look': look,
       'repos': [for (final r in repos) r.toJson()],
       'plugins': plugins,
+      'blocked': tracks(blocked),
+      'picked': picked,
     });
   }
 
@@ -103,6 +112,8 @@ class Backup {
       },
       repos: repos,
       plugins: strings(j['plugins'], 500),
+      blocked: tracks(j['blocked'], 5000),
+      picked: strings(j['picked'], 2000),
     );
   }
 

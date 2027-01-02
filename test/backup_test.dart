@@ -36,6 +36,8 @@ void main() {
         ]),
       ],
       plugins: ['lyrics-provider.a'],
+      blocked: [b, mine],
+      picked: ['a|one'],
     ).encode();
     expect(text.contains('/data'), isFalse);
     final r = Backup.decode(text);
@@ -47,6 +49,15 @@ void main() {
     expect(r.repos.single.plugins.single.id, 'lyrics-provider.a');
     expect(r.queries, ['sia']);
     expect(r.plugins, ['lyrics-provider.a']);
+    expect(r.blocked.map((t) => t.id), ['match::B|Two']);
+    expect(r.picked, ['a|one']);
+  });
+
+  test('a backup from before "Don\'t suggest this" still loads', () {
+    final r = Backup.decode('{"app":"LOOP","format":1,"liked":[{"id":"p::1","title":"One"}]}');
+    expect(r.liked.length, 1);
+    expect(r.blocked, isEmpty);
+    expect(r.picked, isEmpty);
   });
 
   test('rejects other files and newer formats', () {

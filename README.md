@@ -24,6 +24,9 @@ terms of the services they connect to.
   on from the same second, also with the phone locked
 - Keep the music going: when the queue is nearly over LOOP adds similar
   songs, ordered by what you play, like and skip (can be turned off)
+- Queues and radio follow the last few songs you heard, not only the current
+  one. A slider sets how many new artists they bring, "Don't suggest this" in
+  a song's menu keeps a song away, and the taste profile can be reset
 - Swipe a song in the queue right to add it to a playlist, or left to remove
   it; in search results, right adds to a playlist and left plays it next
 - Sleep timer: after a set time or at the end of the song

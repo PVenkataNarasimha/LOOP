@@ -255,13 +255,19 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         );
 
+  /// Without songs marked "Don't suggest this" since they were found.
+  List<Track> _allowed(List<Track>? songs) => [
+    for (final t in songs ?? const <Track>[])
+      if (!library.isBlocked(t)) t,
+  ];
+
   /// A shelf filled by a search for suggestions; nothing while it loads or
   /// when there is nothing to suggest, so Home never shows empty boxes.
   Widget _future(String title, Future<List<Track>>? f) => f == null
       ? const SizedBox.shrink()
       : FutureBuilder(
           future: f,
-          builder: (context, s) => _shelf(title, s.data ?? const [], radio: true),
+          builder: (context, s) => _shelf(title, _allowed(s.data), radio: true),
         );
 
   // ---- Recommendations -------------------------------------------------------
@@ -284,7 +290,7 @@ class _HomeScreenState extends State<HomeScreen> {
           future: _artist,
           builder: (context, s) => s.data == null
               ? const SizedBox.shrink()
-              : _shelf('More from ${s.data!.$1}', s.data!.$2, radio: true),
+              : _shelf('More from ${s.data!.$1}', _allowed(s.data!.$2), radio: true),
         ),
     ],
   ];

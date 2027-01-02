@@ -47,6 +47,8 @@ class _BackupPageState extends State<BackupPage> {
       look: look.values(),
       repos: plugins.repos,
       plugins: plugins.installed.keys.toList(),
+      blocked: library.blocked,
+      picked: library.picked.toList(),
     );
     final uri = await FilePicker.saveFile(
       fileName: 'LOOP-backup-$date.json',

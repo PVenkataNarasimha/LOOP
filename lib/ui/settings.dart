@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'backup_page.dart';
 import '../core/downloads.dart';
 import '../core/plugins.dart';
+import '../core/recommend.dart';
 import 'customize.dart';
 import 'downloads_page.dart';
 import 'performance_page.dart';
@@ -14,6 +15,7 @@ import 'jam_page.dart';
 import 'plugins_page.dart';
 import 'screens.dart';
 import 'sleep.dart';
+import 'star.dart';
 
 void pushPage(BuildContext context, Widget page) =>
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
@@ -243,6 +245,12 @@ class SettingsScreen extends StatelessWidget {
                         ? 'Version ${updater.version}'
                         : 'LOOP ${updater.available!.version} is ready',
                     () => pushPage(context, const UpdatesPage()),
+                  ),
+                  row(
+                    Icons.star_rounded,
+                    'Star LOOP on GitHub',
+                    'Helps other people find it',
+                    () => openRepo(context),
                   ),
                   row(
                     Icons.info_rounded,
@@ -568,6 +576,8 @@ class RecommendationsPage extends StatefulWidget {
 }
 
 class _RecommendationsPageState extends State<RecommendationsPage> {
+  late double _discovery = recommender.discovery;
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -607,6 +617,33 @@ class _RecommendationsPageState extends State<RecommendationsPage> {
                 setState(() {});
               },
             ),
+            if (recommender.personal)
+              ListTile(
+                title: const Text('Familiar or new', style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _discovery == 0
+                          ? 'Adds new artists only when there is nothing familiar.'
+                          : 'About ${(_discovery * 10).round()} in 10 added songs are by artists '
+                                'you have not played or liked. Fewer while you keep skipping them.',
+                    ),
+                    Slider(
+                      value: _discovery,
+                      max: Recommender.maxDiscovery,
+                      divisions: 6,
+                      semanticFormatterCallback: (v) => '${(v * 10).round()} in 10 new',
+                      onChanged: (v) => setState(() => _discovery = v),
+                      onChangeEnd: recommender.setDiscovery,
+                    ),
+                    const Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [Text('Familiar'), Text('New')],
+                    ),
+                  ],
+                ),
+              ),
           ],
         ),
         if (recommender.personal && !taste.isEmpty) ...[
@@ -635,11 +672,72 @@ class _RecommendationsPageState extends State<RecommendationsPage> {
             ],
           ),
         ],
+        if (library.blocked.isNotEmpty) ...[
+          screenHeading('Not suggested'),
+          SettingsGroup(
+            children: [
+              for (final t in library.blocked.take(50))
+                ListTile(
+                  title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(t.artist, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  trailing: TextButton(
+                    onPressed: () {
+                      library.unblock(t);
+                      setState(() {});
+                    },
+                    child: const Text('Allow'),
+                  ),
+                ),
+              if (library.blocked.length > 1)
+                ListTile(
+                  title: Text('Allow all ${library.blocked.length} songs'),
+                  onTap: () async {
+                    if (!await confirm(
+                      context,
+                      'Allow all songs?',
+                      'Songs you marked "Don\'t suggest this" may be suggested again.',
+                      'Allow all',
+                    )) {
+                      return;
+                    }
+                    library.clearBlocked();
+                    if (mounted) setState(() {});
+                  },
+                ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 12),
+        SettingsGroup(
+          children: [
+            ListTile(
+              title: const Text('Reset my taste profile'),
+              subtitle: const Text('LOOP starts learning again from now'),
+              onTap: () async {
+                if (!await confirm(
+                  context,
+                  'Reset your taste profile?',
+                  'LOOP forgets which artists and songs you play and skip. Your likes, playlists, '
+                      'history, Wrapped and songs marked "Don\'t suggest this" stay.',
+                  'Reset',
+                )) {
+                  return;
+                }
+                library.resetTaste();
+                recommender.forget();
+                if (!context.mounted) return;
+                setState(() {});
+                toast(context, 'Taste profile reset');
+              },
+            ),
+          ],
+        ),
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 12, 4, 0),
           child: Text(
             'Everything is worked out on this phone. A song counts as played after 30 seconds; '
-            'leaving it sooner counts as a skip.',
+            'leaving it sooner counts as a skip. Skipping one song never counts against its '
+            'artist. Your music sources see the songs and artists LOOP asks them about.',
             style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
           ),
         ),

@@ -487,6 +487,102 @@ void toast(BuildContext context, String text) => ScaffoldMessenger.of(context)
     ),
   );
 
+OverlayEntry? _undo;
+
+/// A message with an Undo button. It lies above everything: a snack bar would
+/// be hidden behind an open sheet such as the queue.
+void undoToast(BuildContext context, String text, VoidCallback undo) {
+  _undo?.remove();
+  late final OverlayEntry entry;
+  void close() {
+    if (_undo != entry) return;
+    _undo = null;
+    entry.remove();
+  }
+
+  entry = OverlayEntry(
+    builder: (context) => _UndoMessage(
+      text,
+      onDone: close,
+      onUndo: () {
+        close();
+        undo();
+      },
+    ),
+  );
+  _undo = entry;
+  Navigator.of(context, rootNavigator: true).overlay!.insert(entry);
+}
+
+class _UndoMessage extends StatefulWidget {
+  const _UndoMessage(this.text, {required this.onDone, required this.onUndo});
+  final String text;
+  final VoidCallback onDone, onUndo;
+  @override
+  State<_UndoMessage> createState() => _UndoMessageState();
+}
+
+class _UndoMessageState extends State<_UndoMessage> {
+  late final _timer = Timer(const Duration(seconds: 6), widget.onDone);
+
+  @override
+  void initState() {
+    super.initState();
+    _timer;
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Positioned(
+      left: 16,
+      right: 16,
+      bottom: MediaQuery.viewPaddingOf(context).bottom + 16,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560),
+          child: Material(
+            color: scheme.inverseSurface,
+            elevation: 6,
+            borderRadius: BorderRadius.circular(16),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
+              child: Semantics(
+                liveRegion: true,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        widget.text,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: scheme.onInverseSurface),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: widget.onUndo,
+                      child: Text(
+                        'Undo',
+                        style: TextStyle(color: scheme.inversePrimary, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 String clock(Duration d) => '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
 
 // ---- Shared track widgets ---------------------------------------------------
@@ -850,6 +946,19 @@ void trackMenu(BuildContext context, Track t, {VoidCallback? onRemove}) {
             item(Icons.playlist_add_rounded, 'Add to playlist', () => _pickPlaylist(context, t)),
             if (!t.isLocal)
               item(Icons.sensors_rounded, 'Start radio', () => player.playWithRadio(t)),
+            if (library.isBlocked(t))
+              item(Icons.recommend_rounded, 'Suggest this again', () => library.unblock(t))
+            else
+              item(Icons.block_rounded, 'Don\'t suggest this', () {
+                // The message first: this row may leave the queue with the song.
+                VoidCallback? putBack;
+                undoToast(context, '"${t.title}" will not be suggested', () {
+                  library.unblock(t);
+                  putBack?.call();
+                });
+                library.block(t);
+                putBack = player.dropSuggestion(t);
+              }),
             if (!t.isLocal) _downloadItem(sheet, context, t),
             if (onRemove != null) item(Icons.delete_outline_rounded, 'Remove from here', onRemove),
           ],

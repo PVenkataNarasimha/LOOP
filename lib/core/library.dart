@@ -11,7 +11,8 @@ import 'pc_link.dart';
 
 /// Liked songs, playlists, history and files, saved as one JSON document.
 class Library extends ChangeNotifier implements PcLibrary {
-  late final File _file;
+  /// Where it is saved; null until [init], and nothing is saved then.
+  File? _file;
   late final Directory musicDir;
   @override
   List<Track> liked = [];
@@ -35,42 +36,56 @@ class Library extends ChangeNotifier implements PcLibrary {
 
   Future<void> init() async {
     final dir = await getApplicationSupportDirectory();
-    _file = File('${dir.path}/library.json');
+    final file = _file = File('${dir.path}/library.json');
     musicDir = Directory('${dir.path}/music');
     await musicDir.create(recursive: true);
-    if (!await _file.exists()) return;
+    if (!await file.exists()) return;
     try {
-      final j = jsonDecode(await _file.readAsString()) as Json;
-      List<Track> read(String k) => (j[k] as List? ?? [])
-          .map((t) => Track.fromJson((t as Map).cast<String, dynamic>()))
-          .toList();
-      liked = read('liked');
-      recent = read('recent');
-      searched = read('searched');
-      queries = (j['queries'] as List? ?? []).whereType<String>().toList();
-      local = read('local');
-      plays = {
-        for (final c
-            in (j['plays'] as List? ?? [])
-                .whereType<Map>()
-                .map((p) => PlayCount.fromJson(p.cast<String, dynamic>()))
-                .nonNulls)
-          c.track.id: c,
-      };
-      playlists = (j['playlists'] as List? ?? [])
-          .map((p) => Playlist.fromJson((p as Map).cast<String, dynamic>()))
-          .toList();
-      Map<String, int> ints(String k) => {
-        for (final e in ((j[k] as Map?) ?? const {}).entries)
-          if (e.value is int) '${e.key}': e.value as int,
-      };
-      months = ints('months');
-      lyricOffsets = ints('lyricOffsets');
-      skips = ints('skips');
+      fromJson(jsonDecode(await file.readAsString()) as Json);
     } catch (_) {
       // Keep the unreadable file for recovery instead of overwriting it.
-      await _file.rename('${_file.path}.broken');
+      await file.rename('${file.path}.broken');
     }
+  }
+
+  /// Reads a saved library. Files from older versions lack some fields.
+  @visibleForTesting
+  void fromJson(Json j) {
+    List<Track> read(String k) => (j[k] as List? ?? [])
+        .map((t) => Track.fromJson((t as Map).cast<String, dynamic>()))
+        .toList();
+    liked = read('liked');
+    recent = read('recent');
+    searched = read('searched');
+    queries = (j['queries'] as List? ?? []).whereType<String>().toList();
+    local = read('local');
+    plays = {
+      for (final c
+          in (j['plays'] as List? ?? [])
+              .whereType<Map>()
+              .map((p) => PlayCount.fromJson(p.cast<String, dynamic>()))
+              .nonNulls)
+        c.track.id: c,
+    };
+    playlists = (j['playlists'] as List? ?? [])
+        .map((p) => Playlist.fromJson((p as Map).cast<String, dynamic>()))
+        .toList();
+    Map<String, int> ints(String k) => {
+      for (final e in ((j[k] as Map?) ?? const {}).entries)
+        if (e.value is int) '${e.key}': e.value as int,
+    };
+    months = ints('months');
+    lyricOffsets = ints('lyricOffsets');
+    skips = ints('skips');
+    shortListens = ints('shortListens');
+    offered = ints('offered');
+    artistSkips = {
+      for (final e in ((j['artistSkips'] as Map?) ?? const {}).entries)
+        if (e.value is List) '${e.key}': (e.value as List).whereType<String>().toSet(),
+    };
+    trials = (j['trials'] as List? ?? []).whereType<int>().toList();
+    picked = (j['picked'] as List? ?? []).whereType<String>().toSet();
+    blocked = read('blocked');
   }
 
   /// Raised on every change; lists worked out from the library are kept until it moves.
@@ -90,24 +105,35 @@ class Library extends ChangeNotifier implements PcLibrary {
     _timer = Timer(const Duration(milliseconds: 400), _save);
   }
 
-  Future<void> _save() async {
+  @visibleForTesting
+  Json toJson() {
     List<Json> out(List<Track> l) => l.map((t) => t.toJson()).toList();
-    final tmp = File('${_file.path}.tmp');
-    await tmp.writeAsString(
-      jsonEncode({
-        'liked': out(liked),
-        'recent': out(recent),
-        'searched': out(searched),
-        'queries': queries,
-        'local': out(local),
-        'plays': [for (final c in plays.values) c.toJson()],
-        'months': months,
-        'lyricOffsets': lyricOffsets,
-        'skips': skips,
-        'playlists': playlists.map((p) => p.toJson()).toList(),
-      }),
-    );
-    await tmp.rename(_file.path);
+    return {
+      'liked': out(liked),
+      'recent': out(recent),
+      'searched': out(searched),
+      'queries': queries,
+      'local': out(local),
+      'plays': [for (final c in plays.values) c.toJson()],
+      'months': months,
+      'lyricOffsets': lyricOffsets,
+      'skips': skips,
+      'shortListens': shortListens,
+      'offered': offered,
+      'artistSkips': {for (final e in artistSkips.entries) e.key: e.value.toList()},
+      'trials': trials,
+      'picked': picked.toList(),
+      'blocked': out(blocked),
+      'playlists': playlists.map((p) => p.toJson()).toList(),
+    };
+  }
+
+  Future<void> _save() async {
+    final file = _file;
+    if (file == null) return;
+    final tmp = File('${file.path}.tmp');
+    await tmp.writeAsString(jsonEncode(toJson()));
+    await tmp.rename(file.path);
   }
 
   @override
@@ -119,6 +145,8 @@ class Library extends ChangeNotifier implements PcLibrary {
       liked.removeWhere((x) => x.id == t.id);
     } else {
       liked.insert(0, t);
+      artistSkips.remove(artistKey(t));
+      if (isBlocked(t)) unblock(t);
     }
     _changed();
   }
@@ -134,26 +162,160 @@ class Library extends ChangeNotifier implements PcLibrary {
 
   /// Counts one meaningful play of [t] (see [heardEnough]).
   void addPlay(Track t, [DateTime? when]) {
-    countPlay(plays, t, when ?? DateTime.now());
-    skips.remove(songKey(t));
+    final at = when ?? DateTime.now();
+    final k = songKey(t);
+    _noteTrial(t, true, at);
+    final before = plays[t.id]?.last;
+    countPlay(plays, t, at);
+    if (before != null && at.difference(before) < replayWithin) plays[t.id]?.again += 1;
+    skips.remove(k);
+    shortListens.remove(k);
+    offered.remove(k);
+    artistSkips.remove(artistKey(t));
     _changed();
   }
 
-  /// Times each song was skipped early, by [songKey]. Recommendations use it
-  /// to leave out songs the listener keeps passing over.
+  /// Notes that [t], counted by [addPlay], was heard to its end.
+  void addFinished(Track t) {
+    plays[t.id]?.done += 1;
+    _saveLater();
+  }
+
+  // ---- What recommendations learn from -------------------------------------
+
+  /// Playing a song again within this time is a replay.
+  static const replayWithin = Duration(hours: 12);
+
+  /// A song left sooner than this was not wanted; left later, but before it
+  /// counts as a play, it was at least given a chance.
+  static const quickSkip = Duration(seconds: 10);
+
+  /// Times each song was skipped at once, by [songKey]. Recommendations use
+  /// it to leave out songs the listener keeps passing over.
   Map<String, int> skips = {};
+
+  /// Times each song was left after a short listen, by [songKey].
+  Map<String, int> shortListens = {};
+
+  /// The different songs skipped by each artist ([artistKey]) since one of
+  /// theirs was last played or liked.
+  Map<String, Set<String>> artistSkips = {};
+
+  /// How often a song was suggested without being played, by [songKey].
+  Map<String, int> offered = {};
+
+  /// How suggested songs by new artists went, oldest first: the time in
+  /// milliseconds, negative when the song was skipped.
+  List<int> trials = [];
+
+  /// Songs added to a playlist one by one, by [songKey]. Saved and imported
+  /// playlists are not in here: nobody chose their songs singly.
+  Set<String> picked = {};
+
+  /// Songs never to suggest.
+  List<Track> blocked = [];
+  (List<Track>, int, SongSet)? _blockedSet;
+
+  SongSet get blockedSongs {
+    final have = _blockedSet;
+    if (have != null && identical(have.$1, blocked) && have.$2 == blocked.length) return have.$3;
+    final set = SongSet(blocked);
+    _blockedSet = (blocked, blocked.length, set);
+    return set;
+  }
+
+  bool isBlocked(Track t) => blocked.isNotEmpty && blockedSongs.contains(t);
+
+  void block(Track t) {
+    if (isBlocked(t)) return;
+    blocked = [t, ...blocked];
+    _changed();
+  }
+
+  void unblock(Track t) {
+    blocked = blocked.where((b) => !SongSet([b]).contains(t)).toList();
+    _changed();
+  }
+
+  void clearBlocked() {
+    blocked = [];
+    _changed();
+  }
 
   void clearSkips() {
     skips.clear();
+    shortListens.clear();
+    artistSkips.clear();
     _changed();
   }
 
-  /// Notes that [t] was skipped before [heardEnough].
-  void addSkip(Track t) {
+  /// Notes that [t] was left before [heardEnough], after [heard] of it.
+  void addSkip(Track t, [Duration heard = Duration.zero]) {
     final k = songKey(t);
-    skips[k] = (skips[k] ?? 0) + 1;
-    if (skips.length > keptPlayCounts) skips.remove(skips.keys.first);
+    _noteTrial(t, false, DateTime.now());
+    _count(heard < quickSkip ? skips : shortListens, k);
+    final a = artistKey(t);
+    if (a.isNotEmpty) {
+      (artistSkips[a] ??= {}).add(k);
+      if (artistSkips.length > keptPlayCounts) artistSkips.remove(artistSkips.keys.first);
+    }
     _saveLater();
+  }
+
+  /// Notes that LOOP added [songs] to the queue by itself.
+  void addOffered(Iterable<Track> songs) {
+    for (final t in songs) {
+      _count(offered, songKey(t), keep: 2 * keptPlayCounts);
+    }
+    _saveLater();
+  }
+
+  static void _count(Map<String, int> m, String k, {int keep = keptPlayCounts}) {
+    m[k] = (m[k] ?? 0) + 1;
+    if (m.length > keep) m.remove(m.keys.first);
+  }
+
+  /// True when a song by [t]'s artist was played or liked.
+  bool knowsArtist(Track t) {
+    final a = artistKey(t);
+    return a.isEmpty ||
+        plays.values.any((c) => c.learned > 0 && artistKey(c.track) == a) ||
+        liked.any((l) => artistKey(l) == a);
+  }
+
+  void _noteTrial(Track t, bool good, DateTime at) {
+    if (!offered.containsKey(songKey(t)) || knowsArtist(t)) return;
+    trials.add(good ? at.millisecondsSinceEpoch : -at.millisecondsSinceEpoch);
+    if (trials.length > 10) trials.removeAt(0);
+  }
+
+  /// How welcome new artists are now: 1 normally, down to 0.3 when most of
+  /// those suggested in the last week were skipped.
+  double openness(DateTime now) {
+    final since = now.subtract(const Duration(days: 7)).millisecondsSinceEpoch;
+    final lately = trials.where((t) => t.abs() > since).toList();
+    if (lately.length < 4) return 1;
+    final skipped = lately.where((t) => t < 0).length / lately.length;
+    return skipped <= 0.5 ? 1 : 1 - (skipped - 0.5) * 1.4;
+  }
+
+  /// Starts learning afresh. Likes, playlists, blocked songs, history and the
+  /// counts shown in Wrapped all stay.
+  void resetTaste() {
+    for (final c in plays.values) {
+      c
+        ..forgotten = c.count
+        ..forgottenMs = c.ms
+        ..done = 0
+        ..again = 0;
+    }
+    skips.clear();
+    shortListens.clear();
+    artistSkips.clear();
+    offered.clear();
+    trials.clear();
+    picked.clear();
+    _changed();
   }
 
   /// Adds time spent listening to [t]; only time with sound playing counts.
@@ -298,6 +460,8 @@ class Library extends ChangeNotifier implements PcLibrary {
     searched = mergeTracks(searched, b.searched).take(30).toList();
     queries = {...queries, ...b.queries}.take(15).toList();
     playlists = mergePlaylists(playlists, b.playlists);
+    blocked = mergeTracks(blocked, b.blocked);
+    picked = {...picked, ...b.picked};
     _changed();
   }
 
@@ -320,6 +484,9 @@ class Library extends ChangeNotifier implements PcLibrary {
 
   void addTo(Playlist p, Track t) {
     if (!p.tracks.any((x) => x.id == t.id)) p.tracks.add(t);
+    picked.add(songKey(t));
+    if (picked.length > 4 * keptPlayCounts) picked.remove(picked.first);
+    artistSkips.remove(artistKey(t));
     _changed();
   }
 
@@ -370,14 +537,35 @@ class PlayCount {
   /// Time listened, in milliseconds.
   int ms;
 
+  /// Times it was heard to the end, and played again soon after.
+  int done = 0, again = 0;
+
+  /// The part of [count] and [ms] from before the taste profile was reset.
+  int forgotten = 0, forgottenMs = 0;
+
+  /// Plays and time recommendations may learn from.
+  int get learned => count - forgotten;
+  int get learnedMs => ms - forgottenMs;
+
+  void _addSignals(PlayCount c) {
+    done += c.done;
+    again += c.again;
+    forgotten += c.forgotten;
+    forgottenMs += c.forgottenMs;
+  }
+
   static PlayCount? fromJson(Json j) {
     try {
       return PlayCount(
-        Track.fromJson((j['track'] as Map).cast<String, dynamic>()),
-        j['count'] as int,
-        DateTime.fromMillisecondsSinceEpoch(j['last'] as int),
-        j['ms'] as int? ?? 0,
-      );
+          Track.fromJson((j['track'] as Map).cast<String, dynamic>()),
+          j['count'] as int,
+          DateTime.fromMillisecondsSinceEpoch(j['last'] as int),
+          j['ms'] as int? ?? 0,
+        )
+        ..done = j['done'] as int? ?? 0
+        ..again = j['again'] as int? ?? 0
+        ..forgotten = j['forgotten'] as int? ?? 0
+        ..forgottenMs = j['forgottenMs'] as int? ?? 0;
     } catch (_) {
       return null;
     }
@@ -388,6 +576,10 @@ class PlayCount {
     'count': count,
     'last': last.millisecondsSinceEpoch,
     'ms': ms,
+    if (done > 0) 'done': done,
+    if (again > 0) 'again': again,
+    if (forgotten > 0) 'forgotten': forgotten,
+    if (forgottenMs > 0) 'forgottenMs': forgottenMs,
   };
 }
 
@@ -426,15 +618,18 @@ List<PlayCount> mergedPlays(Iterable<PlayCount> plays) {
     final k = songKey(c.track);
     final have = out[k];
     if (have == null) {
-      out[k] = PlayCount(c.track, c.count, c.last, c.ms);
+      out[k] = PlayCount(c.track, c.count, c.last, c.ms).._addSignals(c);
     } else {
       final newer = c.last.isAfter(have.last);
-      out[k] = PlayCount(
-        newer ? c.track : have.track,
-        have.count + c.count,
-        newer ? c.last : have.last,
-        have.ms + c.ms,
-      );
+      out[k] =
+          PlayCount(
+              newer ? c.track : have.track,
+              have.count + c.count,
+              newer ? c.last : have.last,
+              have.ms + c.ms,
+            )
+            .._addSignals(have)
+            .._addSignals(c);
     }
   }
   return out.values.toList();

@@ -1,7 +1,7 @@
 name: loop
 description: "LOOP, an open source music player with plugins."
 publish_to: 'none'
-version: 0.5.1+15
+version: 0.6.0+16
 
 environment:
   sdk: ^3.14.0
